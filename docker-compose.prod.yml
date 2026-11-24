@@ -6,9 +6,12 @@ services:
       context: .
       dockerfile: Dockerfile.prod
     ports:
-      - "5001:5001"
+      - "${MWI_SERVER_PORT:-5001}:5001"
     environment:
       NODE_ENV: production
+      PORT: ${PORT:-5001}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
     volumes:
-      - /home/ubuntu/data:/data
+      - ${MWI_DATA_PATH:-./data}:/data
     restart: always
