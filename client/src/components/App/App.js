@@ -10,6 +10,7 @@ import { ConfigContext } from '../../app/Context';
 import LandExplorer from '../LandExplorer/LandExplorer';
 import ExpressionExplorer from '../ExpressionExplorer/ExpressionExplorer';
 import DatabaseLocator from '../DatabaseLocator/DatabaseLocator';
+import DatabaseActions from '../DatabaseActions/DatabaseActions';
 import Login from '../Login';
 import ForgotPassword from '../ForgotPassword'; // Importer ForgotPassword
 import ResetPassword from '../ResetPassword';   // Importer ResetPassword
@@ -27,8 +28,9 @@ function MainApp({ onLogout }) {
         <ConfigContext>
             <div className="App">
                 <header className="App-header">
-                    <div className="p-3" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <div className="p-3" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px" }}>
                         <DatabaseLocator />
+                        <DatabaseActions />
                         <button className="btn btn-outline-danger" onClick={onLogout}>Déconnexion</button>
                     </div>
                 </header>
