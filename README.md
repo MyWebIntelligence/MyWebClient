@@ -12,61 +12,54 @@ L'application se compose de deux parties qui tournent en même temps :
 
 Vous avez deux options pour installer MyWebClient : avec Docker (plus simple si vous connaissez déjà un peu) ou directement depuis le code source.
 
-### Option 1 : Installation avec Docker (Recommandé si vous débutez avec ce type de projet)
+### Option 1 : Installation avec Docker Compose (recommandée)
 
-Docker, c'est un peu comme une boîte magique qui contient tout ce dont l'application a besoin pour fonctionner, sans avoir à installer plein de choses séparément sur votre ordinateur.
+Docker Compose se charge d'orchestrer le client et le serveur dans un même conteneur. Vous n'avez qu'à préparer les variables nécessaires, construire puis lancer l'ensemble.
 
-**Ce qu'il vous faut :**
-*   [Docker Desktop](https://www.docker.com/products/docker-desktop) : Installez-le si ce n'est pas déjà fait.
+**Pré-requis :**
+* [Docker Desktop](https://www.docker.com/products/docker-desktop) (inclut Docker Compose sur macOS/Windows).  
+* Sur Linux, installez également le plugin `docker compose` si besoin.
 
-**Étapes d'installation :**
+**Étapes d'installation ultra-simples :**
 
-1.  **Téléchargez le projet :**
-    Ouvrez un terminal (ou invite de commandes) et tapez :
-    ```bash
-    git clone https://github.com/MyWebIntelligence/MyWebClient.git
-    ```
-    Cela va copier tous les fichiers du projet sur votre ordinateur.
+1. **Téléchargez le projet et placez-vous dans le dossier :**
+   ```bash
+   git clone https://github.com/MyWebIntelligence/MyWebClient.git
+   cd MyWebClient
+   ```
 
-2.  **Allez dans le dossier du projet :**
-    ```bash
-    cd MyWebClient
-    ```
+2. **Créez un fichier `.env` à la racine du projet** (ou exportez ces variables dans votre terminal). Il indique à Docker Compose où trouver votre base `mwi.db` et permet d'override les options :
+   ```bash
+   # .env
+   MWI_DATA_PATH=/chemin/vers/vos/donnees/mywi   # Doit contenir mwi.db
+   ADMIN_PASSWORD=                               # Optionnel : mot de passe admin initial
+   RESEND_API_KEY=                               # Optionnel : clef Resend pour l'emailing
+   MWI_CLIENT_PORT=3000                          # Optionnel : port HTTP exposé côté client
+   MWI_SERVER_PORT=5001                          # Optionnel : port de l'API Node.js
+   ```
+   > ⚠️ Le champ le plus important est `MWI_DATA_PATH`, qui doit pointer vers le dossier hébergeant `mwi.db` (généré par MyWebIntelligencePython). À l'intérieur du conteneur, la base est accessible via `/data/mwi.db`.
 
-3.  **Construisez l'image Docker :**
-    Une "image", c'est le plan de notre boîte magique.
-    ```bash
-    docker build -t mwiclient:1.0 .
-    ```
-    (Le `.` à la fin est important, il dit à Docker de chercher les instructions dans le dossier actuel).
-    Cette commande peut prendre quelques minutes la première fois.
+3. **Construisez l'image :**
+   ```bash
+   docker compose build
+   ```
+   La première construction peut prendre quelques minutes (installation des dépendances, build du frontend…).
 
-4.  **Lancez l'application (le "conteneur" Docker) :**
-    Maintenant, on crée une instance de notre boîte magique et on la démarre.
-    ```bash
-    docker run -p 80:3000 -p 5001:5001 --name mwiclient -v /chemin/vers/vos/donnees/mywi:/data mwiclient:1.0
-    ```
-    Décortiquons cette commande :
-    *   `-p 80:3000` : Rend l'application accessible sur le port 80 de votre ordinateur (redirigé depuis le port 3000 à l'intérieur de la boîte Docker).
-    *   `-p 5001:5001` : (Optionnel, utile pour debug ou accès direct à l'API backend) Expose aussi le port API backend.
-    *   `--name mwiclient` : Donne un nom à notre boîte pour la retrouver facilement.
-    *   `-v /chemin/vers/vos/donnees/mywi:/data` : C'est **TRÈS IMPORTANT**.
-        *   Remplacez `/chemin/vers/vos/donnees/mywi` par le **chemin exact** sur VOTRE ordinateur où se trouve le dossier `Data` du projet MyWebIntelligencePython (celui qui contient le fichier `mwi.db`).
-        *   Par exemple, si votre base de données `mwi.db` est dans `/Users/VotreNom/Documents/MyWebIntelligencePython/Data`, alors vous mettriez `/Users/VotreNom/Documents/MyWebIntelligencePython/Data:/data`.
-        *   `/data` à la fin est le nom du dossier *à l'intérieur* de la boîte Docker. L'application MyWebClient cherchera la base de données dans `/data/mwi.db`.
-    *   `mwiclient:1.0` : C'est le nom de l'image qu'on a construite.
+4. **Démarrez l'application :**
+   ```bash
+   docker compose up
+   ```
+   Ajoutez `-d` si vous préférez lancer les services en arrière-plan.
 
-    **Variables d'environnement utiles :**
-    *   `ADMIN_PASSWORD` (optionnel) : Pour définir le mot de passe admin à la première installation.
-    *   `RESEND_API_KEY` (optionnel) : Pour activer l'envoi d'e-mails (mot de passe oublié). Si absent, l'application fonctionne normalement mais la fonctionnalité "mot de passe oublié" sera désactivée et le backend ne plantera pas.
+5. **Accédez à l'interface web :**
+   Ouvrez votre navigateur sur `http://localhost:3000` (ou sur le port que vous avez défini avec `MWI_CLIENT_PORT`).  
+   L'API Node.js est exposée sur `http://localhost:5001`.
 
-    Exemple avec variables :
-    ```bash
-    docker run -p 80:3000 -p 5001:5001 --name mwiclient -v /chemin/vers/vos/donnees/mywi:/data -e ADMIN_PASSWORD=MonMotDePasse -e RESEND_API_KEY=ma_cle_resend mwiclient:1.0
-    ```
+6. **Arrêter / redémarrer :**
+   * Arrêter : `docker compose down`
+   * Redémarrer après arrêt : `docker compose up`
 
-5.  **Accédez à l'application :**
-    Ouvrez votre navigateur web et allez à l'adresse `http://localhost` (ou `http://localhost:80`).
+Le moteur MyWebClient créera automatiquement un compte administrateur à la première exécution. Si vous n'avez pas défini `ADMIN_PASSWORD`, un mot de passe fort sera généré et stocké dans `admin_password.txt`.
 
 ### ⚠️ Dépannage : Backend qui ne démarre pas ou crash (RESEND_API_KEY)
 
@@ -75,7 +68,8 @@ Si le backend ne démarre pas et que vous voyez une erreur du type :
 Error: Missing API key. Pass it to the constructor `new Resend("re_123")`
 ```
 C'est que la variable d'environnement `RESEND_API_KEY` n'est pas définie.  
-Depuis la version corrigée, ce n'est plus bloquant : le backend démarre même sans cette variable, mais la fonctionnalité de récupération de mot de passe par e-mail sera désactivée (l'API retournera une erreur 501 explicite sur /api/auth/recover).
+Depuis la version corrigée, ce n'est plus bloquant : le backend démarre même sans cette variable, mais la fonctionnalité de récupération de mot de passe par e-mail sera désactivée (l'API retournera une erreur 501 explicite sur /api/auth/recover).  
+Avec Docker Compose, il suffit d'ajouter `RESEND_API_KEY=ma_cle_resend` dans votre `.env` (ou de la définir dans votre shell) puis de relancer `docker compose up`.
 
 Si vous avez une ancienne version, mettez à jour le code ou appliquez le correctif décrit dans `server/src/authRoutes.js`.
 
@@ -131,7 +125,7 @@ Lors du tout premier lancement de MyWebClient (que ce soit avec Docker ou depuis
     1.  **Mot de passe généré automatiquement (comportement par défaut) :**
         Si vous ne spécifiez rien de particulier, l'application va :
         *   Créer un mot de passe **aléatoire et sécurisé** pour le compte `admin`.
-        *   Afficher ce mot de passe dans la **console** (le terminal où vous avez lancé la commande `docker run` ou `yarn standalone`). **Notez-le bien !**
+        *   Afficher ce mot de passe dans la **console** (le terminal où vous avez lancé la commande `docker compose up` ou `yarn standalone`). **Notez-le bien !**
         *   L'application (via son script d'initialisation) sauvegardera également ce mot de passe dans un fichier nommé `admin_password.txt`. Ce fichier sera situé à la racine du dossier `MyWebClient` (ou dans `/app/admin_password.txt` si vous utilisez Docker). Il est créé pour votre commodité et n'est pas accessible directement via une requête web.
         L'installation se poursuivra normalement avec ce mot de passe généré.
 
@@ -146,22 +140,22 @@ Si vous avez oublié le mot de passe généré lors du premier lancement, ou si 
     ```
     Le contenu sera sous la forme `admin:VOTRE_MOT_DE_PASSE`.
 
-*   **Avec Docker :**
+*   **Avec Docker Compose :**
     Le fichier `admin_password.txt` se trouve à l'intérieur du conteneur Docker, au chemin `/app/admin_password.txt`.  
     Pour lire son contenu, utilisez la commande :
     ```bash
-    docker exec mwiclient cat /app/admin_password.txt
+    docker compose exec mywebclient cat /app/admin_password.txt
     ```
     Cela affichera `admin:VOTRE_MOT_DE_PASSE` dans votre terminal.
 
     Pour le copier sur votre machine hôte :
     ```bash
-    docker cp mwiclient:/app/admin_password.txt ./admin_password.txt
+    docker compose cp mywebclient:/app/admin_password.txt ./admin_password.txt
     ```
 
     Vous pouvez également consulter les logs de démarrage du conteneur, car le mot de passe y est affiché lors de sa création :
     ```bash
-    docker logs mwiclient
+    docker compose logs -f mywebclient
     ```
     Recherchez une ligne similaire à :  
     `Mot de passe admin généré : VOTRE_MOT_DE_PASSE`
@@ -174,12 +168,8 @@ Si vous avez oublié le mot de passe généré lors du premier lancement, ou si 
 
 Voici comment spécifier `ADMIN_PASSWORD` si vous choisissez cette option :
 
-*   **Avec Docker :**
-    Ajoutez `-e ADMIN_PASSWORD=VotreSuperMotDePasse` à la commande `docker run`.
-    Exemple :
-    ```bash
-    docker run -p 80:3000 --name mwiclient -v /chemin/vers/vos/donnees/mywi:/data -e ADMIN_PASSWORD=MonMotDePasseSecret mwiclient:1.0
-    ```
+*   **Avec Docker Compose :**
+    Ajoutez `ADMIN_PASSWORD=MonMotDePasseSecret` dans votre fichier `.env` (ou exportez la variable avant `docker compose up`). Le mot de passe sera pris en compte lors du premier lancement.
 
 *   **Depuis les sources (avec `yarn standalone`) :**
     Définissez la variable d'environnement `ADMIN_PASSWORD` avant de lancer la commande.
