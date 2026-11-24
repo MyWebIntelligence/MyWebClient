@@ -8,6 +8,9 @@
 // Le mot de passe de l'administrateur (qu'il soit fourni ou généré) est ensuite affiché
 // dans la console et sauvegardé dans un fichier `admin_password.txt`.
 
+import dotenv from 'dotenv'
+dotenv.config() // Charger les variables d'environnement
+
 import AdminDB from "./AdminDB.js"
 import bcrypt from "bcrypt"
 import crypto from "crypto"
