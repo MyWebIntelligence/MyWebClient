@@ -36,51 +36,65 @@ Docker Compose se charge d'orchestrer le client et le serveur dans un même cont
    # .env
    MWI_DATA_PATH=/chemin/vers/vos/donnees/mywi   # Doit contenir mwi.db
    JWT_SECRET=                                   # Obligatoire : secret des sessions, 32 caractères (points de code) au moins, à générer vous-même
-   ADMIN_PASSWORD=                               # Optionnel : mot de passe admin initial
-   RESEND_API_KEY=                               # Optionnel : clef Resend pour l'emailing
-   MWI_CLIENT_PORT=3000                          # Optionnel : port HTTP exposé côté client
-   MWI_SERVER_PORT=5001                          # Optionnel : port de l'API Node.js
+   ADMIN_PASSWORD=                               # Mot de passe admin initial : optionnel en développement, obligatoire au premier lancement de l'image de production
+   MWI_CLIENT_PORT=3000                          # Optionnel : port HTTP exposé côté client, sur 127.0.0.1
+   MWI_SERVER_PORT=5001                          # Optionnel : port de l'API Node.js, sur 127.0.0.1
    ```
    > ⚠️ Le champ le plus important est `MWI_DATA_PATH`, qui doit pointer vers le dossier hébergeant `mwi.db` (généré par MyWebIntelligencePython). À l'intérieur du conteneur, la base est accessible via `/data/mwi.db` : dans l'interface, désignez-la par ce chemin ou par son seul nom, `mwi.db` (voir [Connexion à une base](#connexion-à-une-base)).
 
    > `JWT_SECRET` est obligatoire partout, avec Docker comme sans, et compte au moins 32 caractères, comptés en points de code (un émoji compte pour un), sans être faite que d'espaces : sinon, le serveur refuse de démarrer. Avec Docker Compose, tant qu'elle est absente ou vide, les commandes `docker compose` de ce projet (`build`, `up`, `down`, `exec`, `cp`, `logs`) s'arrêtent sur l'erreur `required variable JWT_SECRET is missing a value`. Générez une valeur longue et aléatoire, par exemple avec `openssl rand -hex 32`, et ne la publiez jamais. Changer ce secret ferme d'un coup toutes les sessions ouvertes : chaque utilisateur doit se reconnecter. Toutes les variables sont décrites dans la section [Variables d'environnement](#variables-denvironnement).
    >
-   > Sont exclus du contexte de build (`.dockerignore`), où qu'ils se trouvent dans le projet : les fichiers `.env` et `.env.*` (sauf le modèle `.env.example`), les bases SQLite (`*.db`, `*.sqlite` et leurs fichiers annexes) et `admin_password.txt` ; et, à la racine, les dossiers `data` et `Data`, `.Rhistory` et les journaux `*.log`. Ils n'entrent pas dans les images construites depuis ce dossier.
+   > Le contexte de build ne reçoit que ce que les images copient : `.dockerignore` refuse tout, puis reprend `package.json`, `yarn.lock`, `client/package.json`, `client/yarn.lock`, `client/public`, `client/src` et `server/src`. Même dans ces dossiers, les fichiers `.env` et `.env.*`, les bases SQLite (`*.db`, `*.sqlite` et leurs fichiers annexes), le fichier de mot de passe des anciennes versions, les journaux `*.log`, les restes d'un transfert et les dossiers `node_modules` restent dehors. Ni `.env`, ni `admin.db`, ni vos données, ni l'historique git n'entrent dans une image construite depuis ce dossier. Une image construite avant cette règle a pu les embarquer : supprimez-la (`docker image ls`, puis `docker image rm`) et renouvelez les secrets qu'elle portait.
 
 3. **Construisez l'image :**
    ```bash
    docker compose build
    ```
-   La première construction peut prendre quelques minutes (installation des dépendances, build du frontend…).
+   Cette commande construit l'image de développement (`docker-compose.yml`). Pour l'image de production : `docker compose -f docker-compose.prod.yml build`. La première construction peut prendre quelques minutes (installation des dépendances, build du frontend…).
 
 4. **Démarrez l'application :**
    ```bash
    docker compose up
    ```
-   Ajoutez `-d` si vous préférez lancer les services en arrière-plan.
+   Ajoutez `-d` si vous préférez lancer les services en arrière-plan. Pour l'image de production : `docker compose -f docker-compose.prod.yml up -d`.
 
 5. **Accédez à l'interface web :**
-   Ouvrez votre navigateur sur `http://localhost:3000` (ou sur le port que vous avez défini avec `MWI_CLIENT_PORT`).  
-   L'API Node.js est exposée sur `http://localhost:5001`.
+   En développement, ouvrez votre navigateur sur `http://127.0.0.1:3000` (ou sur le port que vous avez défini avec `MWI_CLIENT_PORT`) ; l'API Node.js répond sur `http://127.0.0.1:5001`. En production, le serveur sert l'interface construite et l'API sur `http://127.0.0.1:5001` (ou sur le port de `MWI_SERVER_PORT`). Les deux fichiers Compose ne publient leurs ports que sur `127.0.0.1` : seul ce poste joint l'application, une autre machine n'y accède pas.
 
 6. **Arrêter / redémarrer :**
    * Arrêter : `docker compose down`
    * Redémarrer après arrêt : `docker compose up`
 
-Le moteur MyWebClient créera automatiquement un compte administrateur à la première exécution. Si vous n'avez pas défini `ADMIN_PASSWORD`, un mot de passe fort sera généré et stocké dans `admin_password.txt`.
+**Les deux fichiers Compose.**
 
-### ⚠️ Dépannage : Backend qui ne démarre pas ou crash (RESEND_API_KEY)
+* `docker-compose.yml`, pour le développement : l'image `Dockerfile` tourne en root, le dossier du projet y est monté sur `/app`, et `yarn standalone` y lance l'interface de développement (port 3000) et le serveur (port 5001), que nodemon relance à chaque modification. Les comptes vivent dans le volume nommé `mywebclient_state_dev`. Le conteneur lit le fichier `.env` du dossier qu'il monte : un `PORT` défini là y déplace le serveur hors du port publié ; laissez `PORT` vide si vous utilisez ce fichier.
+* `docker-compose.prod.yml`, pour l'usage courant : l'image `Dockerfile.prod`, construite en deux étapes, ne garde que le serveur, ses dépendances et l'interface construite. Le serveur y est lancé par `node`, directement, sous un utilisateur qui n'est pas root (UID 10001, réglable par l'argument de build `APP_UID`), et sous le processus d'init que pose `init: true`, qui transmet à `node` le signal de `docker stop`. Les comptes vivent dans le volume nommé `mywebclient_state`, à `/state/admin.db` dans le conteneur : ils survivent à la recréation du conteneur, et `docker compose down -v` les efface. Un contrôle de santé demande la page d'accueil au serveur ; `docker compose ps` en affiche l'état. Hors Compose, lancez l'image avec `docker run --init`, pour que `node` ne soit pas le processus 1 du conteneur. Sur un hôte Linux, le dossier de `MWI_DATA_PATH` doit être inscriptible par l'UID 10001 : le serveur y range les bases envoyées et les instantanés des téléchargements.
 
-Si le backend ne démarre pas et que vous voyez une erreur du type :
+Docker Compose prend le nom du dossier pour préfixe : le volume des comptes de production s'appelle par exemple `mywebclient_mywebclient_state` (`docker volume ls`). Les fichiers Compose ne transmettent au conteneur ni `PORT`, ni `DATA_ROOT`, ni `ADMIN_DB_PATH` du fichier `.env` : ils fixent eux-mêmes `DATA_ROOT` à `/data`, point de montage de `MWI_DATA_PATH`, et `ADMIN_DB_PATH` à `/state/admin.db`.
+
+Au premier lancement, le conteneur crée le compte `admin` (voir [Authentification](#authentification--votre-compte-administrateur-initial)). L'image de production exige pour cela `ADMIN_PASSWORD` : sans elle, la création s'arrête sur une erreur qui nomme la variable, et le conteneur redémarre en boucle (`restart: always`) jusqu'à ce qu'elle soit fournie. Une fois le compte créé, elle n'est plus lue.
+
+**Garder les comptes d'une version précédente.** Avec `docker-compose.prod.yml`, ces versions gardaient `admin.db` dans le conteneur, à `/app/admin.db`, que sa recréation efface. Avant de reconstruire, copiez le fichier sur votre machine depuis le conteneur encore présent :
+
+```bash
+docker compose -f docker-compose.prod.yml cp mywebclient:/app/admin.db "$HOME/admin.db.sauvegarde"
 ```
-Error: Missing API key. Pass it to the constructor `new Resend("re_123")`
+
+puis construisez la nouvelle image et, avant son premier lancement, déposez le fichier dans le volume des comptes, sous l'utilisateur de cette image (lancée avant la construction, la commande tournerait sous l'ancienne image, en root, et la nouvelle ne pourrait plus écrire `admin.db`) :
+
+```bash
+docker compose -f docker-compose.prod.yml build
 ```
-C'est que la variable d'environnement `RESEND_API_KEY` n'est pas définie.  
-Depuis la version corrigée, ce n'est plus bloquant : le backend démarre même sans cette variable, mais la fonctionnalité de récupération de mot de passe par e-mail sera désactivée (l'API retournera une erreur 501 explicite sur /api/auth/recover).  
-Avec Docker Compose, il suffit d'ajouter `RESEND_API_KEY=ma_cle_resend` dans votre `.env` (ou de la définir dans votre shell) puis de relancer `docker compose up`.
 
-Si vous avez une ancienne version, mettez à jour le code ou appliquez le correctif décrit dans `server/src/authRoutes.js`.
+```bash
+docker compose -f docker-compose.prod.yml run --rm --no-deps -v "$HOME/admin.db.sauvegarde:/backup/admin.db:ro" --entrypoint sh mywebclient -c "cp /backup/admin.db /state/admin.db"
+```
 
+Avec `docker-compose.yml`, `/app` est le dossier du projet, monté dans le conteneur : les comptes de ces versions sont dans le fichier `admin.db` de ce dossier, que la recréation garde mais que le conteneur de développement ne lit plus. Pour les garder, déposez-le dans le volume `mywebclient_state_dev` avant le premier lancement :
+
+```bash
+docker compose run --rm --no-deps --entrypoint sh mywebclient -c "cp /app/admin.db /state/admin.db"
+```
 
 ### Option 2 : Installation depuis le code source
 
@@ -130,7 +144,9 @@ node server/src/initAdmin.js
 node server/src/start.js
 ```
 
-La première commande crée le compte `admin` s'il n'existe pas encore ; la seconde démarre le serveur API sur le port `5001` (ou sur celui de la variable `PORT`). Les deux lisent le fichier `.env` du dossier depuis lequel elles sont lancées. C'est aussi dans ce dossier que sont créés `admin.db` (sauf si `ADMIN_DB_PATH` indique un autre chemin) et `admin_password.txt`.
+La première commande crée le compte `admin` s'il n'existe pas encore ; la seconde démarre le serveur API sur le port `5001` (ou sur celui de la variable `PORT`) et sur l'adresse `127.0.0.1` (ou sur celle de la variable `HOST`). `yarn start` lance la seconde ; `yarn server` enchaîne les deux, puis relance le serveur à chaque modification d'un fichier (nodemon). Les deux commandes lisent le fichier `.env` du dossier depuis lequel elles sont lancées, ou celui que nomme la variable `DOTENV_CONFIG_PATH`. C'est aussi dans ce dossier que `admin.db` est créé, sauf si `ADMIN_DB_PATH` indique un autre chemin.
+
+La ligne de démarrage, `Listening on port 5001, host 127.0.0.1`, donne le port et l'adresse que le serveur a réellement ouverts. Sans `HOST`, seul ce poste joint le serveur : une instance que d'autres postes doivent joindre demande `HOST=0.0.0.0`.
 
 Le serveur refuse de démarrer sans `JWT_SECRET` d'au moins 32 caractères (points de code), qui ne soit pas faite que d'espaces, lue dans l'environnement ou dans ce fichier `.env` : il s'arrête sur une erreur qui nomme la variable et la règle, sans jamais afficher sa valeur. Avec `yarn standalone`, le serveur reste alors arrêté, nodemon attendant une modification de fichier : renseignez `JWT_SECRET`, puis relancez la commande.
 
@@ -142,18 +158,21 @@ Le fichier `.env.example` liste toutes les variables, sans valeur. Copiez-le en 
 |---|---|---|---|
 | `JWT_SECRET` | Secret qui signe et vérifie les jetons de session (algorithme HS256), obligatoire avec Docker comme sans : 32 caractères au moins, comptés en points de code (un caractère hors du plan de base, un émoji par exemple, compte pour un), et pas seulement des espaces. Sans elle, ou plus courte, ou faite d'espaces, le serveur refuse de démarrer, sur une erreur qui nomme la variable et la règle sans afficher sa valeur. Seule variable qu'une valeur vide ne ramène pas à un défaut. La changer ferme toutes les sessions ouvertes : chaque utilisateur se reconnecte. | Aucune | Oui |
 | `ADMIN_EMAIL` | Adresse e-mail du compte `admin` créé au premier lancement. | `admin@mywebclient.local` | Non |
-| `ADMIN_PASSWORD` | Mot de passe du compte `admin` à sa création. | Mot de passe aléatoire, affiché dans la console et écrit dans `admin_password.txt` | Non |
-| `ADMIN_DB_PATH` | Chemin du fichier de la base des comptes. Les fichiers Compose ne la déclarent pas : avec Docker Compose, laissez-la vide. Le fichier `admin_password.txt` s'écrit toujours dans le dossier de lancement, quel que soit ce chemin : il y remplace celui d'une autre base de comptes. | `admin.db` dans le dossier de lancement | Non |
-| `DATA_ROOT` | Dossier des bases du moteur : le serveur ne se connecte qu'à un fichier `.db` ou `.sqlite` placé directement dans ce dossier, y range les bases envoyées par le bouton Upload et en sert les téléchargements. S'il manque, il est créé au premier envoi ; d'ici là, une connexion répond par une erreur 500 qui demande un dossier existant. Avec Docker Compose, gardez la valeur par défaut : `/data` est le point de montage de `MWI_DATA_PATH`. Hors Docker, définissez-la, de préférence par un chemin absolu : `/data` n'existe pas sur la plupart des postes, et un chemin relatif se lit depuis le dossier où le serveur est lancé. | `/data` | Non |
-| `DB_BUSY_TIMEOUT_MS` | Attente d'une instruction SQL sur une base qu'un autre programme tient verrouillée (une écriture ; aussi une lecture et la première ouverture quand le verrou interdit la lecture), en millisecondes : un entier strictement positif, `2147483647` au plus (la plus longue attente que SQLite accepte ; au-delà, il n'attendrait plus du tout). Passé ce délai, le serveur répond par une erreur 503 (500 pour une lecture), sauf pour `POST /api/tags` et `POST /api/deleteExpression` (voir le paragraphe Base occupée, sous [Connexion à une base](#connexion-à-une-base)). Lue à la première ouverture de chaque base, puis gardée par sa connexion : un changement vaut au redémarrage du serveur. Toute autre valeur est signalée dans le journal du serveur et laisse la valeur par défaut. | `5000` | Non |
-| `MAX_UPLOAD_SIZE_MB` | Taille maximale d'une base envoyée, en mégaoctets : un entier strictement positif. Toute autre valeur est signalée dans le journal du serveur et laisse la valeur par défaut. | `1100` | Non |
+| `ADMIN_PASSWORD` | Mot de passe du compte `admin` à sa création, jamais affiché. Sans compte `admin`, il est obligatoire quand `NODE_ENV` vaut `production`, l'image de production comprise : `initAdmin.js` sort alors en erreur (code 1) sur un message qui nomme la variable. Un compte déjà présent ne l'exige pas. | Hors production : mot de passe aléatoire, affiché une seule fois sur la sortie d'erreur et écrit nulle part. En production : aucun | En production, à la création du compte `admin` |
+| `ADMIN_DB_PATH` | Chemin du fichier de la base des comptes. Les fichiers Compose la fixent eux-mêmes à `/state/admin.db`, sur un volume nommé : la valeur du fichier `.env` n'entre pas dans le conteneur. | `admin.db` dans le dossier de lancement | Non |
+| `DATA_ROOT` | Dossier des bases du moteur : le serveur ne se connecte qu'à un fichier `.db` ou `.sqlite` placé directement dans ce dossier, y range les bases envoyées par le bouton Upload et en sert les téléchargements. S'il manque, il est créé au premier envoi ; d'ici là, une connexion répond par une erreur 500 qui demande un dossier existant. Les fichiers Compose la fixent eux-mêmes à `/data`, point de montage de `MWI_DATA_PATH` : la valeur du fichier `.env` n'entre pas dans le conteneur. Hors Docker, définissez-la, de préférence par un chemin absolu : `/data` n'existe pas sur la plupart des postes, et un chemin relatif se lit depuis le dossier où le serveur est lancé. | `/data` | Non |
+| `DB_BUSY_TIMEOUT_MS` | Attente d'une instruction SQL sur une base qu'un autre programme tient verrouillée (une écriture ; aussi une lecture et la première ouverture quand le verrou interdit la lecture), en millisecondes : un entier strictement positif, `2147483647` au plus (la plus longue attente que SQLite accepte ; au-delà, il n'attendrait plus du tout). Passé ce délai, le serveur répond par une erreur 503, à une lecture comme à une écriture, sauf pour `POST /api/tags` et `POST /api/deleteExpression` (voir le paragraphe Base occupée, sous [Connexion à une base](#connexion-à-une-base)). Lue à la première ouverture de chaque base, puis gardée par sa connexion : un changement vaut au redémarrage du serveur. Toute autre valeur est signalée dans le journal du serveur et laisse la valeur par défaut. | `5000` | Non |
+| `MAX_UPLOAD_SIZE_MB` | Taille maximale d'une base envoyée, en mégaoctets : un entier strictement positif. L'envoi doit arriver en entier dans le délai de `REQUEST_TIMEOUT_MS`. Toute autre valeur est signalée dans le journal du serveur et laisse la valeur par défaut. | `1100` | Non |
+| `REQUEST_TIMEOUT_MS` | Délai dans lequel un client doit envoyer une requête entière, corps compris, en millisecondes : un entier strictement positif. Au-delà, la requête est coupée. Un envoi de `MAX_UPLOAD_SIZE_MB` doit tenir dans ce délai : celui de Node.js, `300000` (cinq minutes), demanderait 3,7 Mo/s pour 1100 Mo. Toute autre valeur est signalée dans le journal du serveur et laisse la valeur par défaut. | `3600000` (une heure) | Non |
 | `DOWNLOAD_IDLE_TIMEOUT_S` | Délai d'inactivité d'un téléchargement, en secondes : un entier strictement positif, `2147483` au plus (la plus longue durée qu'une minuterie de Node.js accepte, un peu moins de 25 jours). Quand le client ne lit plus rien pendant ce délai, le serveur ferme la connexion, au plus tard au bout du double. Toute autre valeur est signalée dans le journal du serveur et laisse la valeur par défaut. | `120` | Non |
-| `RESEND_API_KEY` | Clé de l'API Resend, pour les e-mails de récupération de mot de passe. Lue dans `.env` par `node server/src/start.js` comme par `yarn server` : dès qu'elle est définie, la récupération envoie réellement un e-mail. | Aucune : la récupération par e-mail répond par une erreur 501 | Non |
-| `PORT` | Port d'écoute du serveur API. Avec Docker Compose, gardez la valeur par défaut : les fichiers Compose publient le port 5001 du conteneur. | `5001` | Non |
-| `NODE_ENV` | Avec la valeur `production`, le serveur sert l'interface compilée (`client/build`) ; sinon il sert `client/public`. Les fichiers Compose la fixent eux-mêmes. | Non définie | Non |
+| `AUTH_RATE_LIMIT_MAX` | Tentatives de connexion admises par adresse et par fenêtre : un entier strictement positif. Au-delà, `POST /api/auth/login` répond par une erreur 429, avec l'en-tête `Retry-After`, jusqu'à la fin de la fenêtre ; la tentative refusée ne touche pas la base des comptes. Derrière un relais, ou par le port publié d'un conteneur quand Docker masque l'adresse du client, tous les clients partagent une même adresse, donc cette limite. Le décompte vit en mémoire et se perd au redémarrage. Toute autre valeur est signalée dans le journal du serveur et laisse la valeur par défaut. | `10` | Non |
+| `AUTH_RATE_LIMIT_WINDOW_MS` | Durée de cette fenêtre, en millisecondes : un entier strictement positif. Elle s'ouvre à la première tentative d'une adresse. Toute autre valeur est signalée dans le journal du serveur et laisse la valeur par défaut. | `60000` (une minute) | Non |
+| `PORT` | Port d'écoute du serveur API ; `0` laisse le système choisir un port libre, que la ligne de démarrage donne. Les fichiers Compose ne la transmettent pas : le serveur du conteneur écoute sur `5001`, le port qu'ils publient. Le conteneur de développement lit toutefois le fichier `.env` du dossier, qu'il monte : un `PORT` défini là l'écarte du port publié. | `5001` | Non |
+| `HOST` | Adresse d'écoute du serveur API. `127.0.0.1` : seul ce poste le joint. `0.0.0.0` : toutes les interfaces, ce qu'il faut à un conteneur dont le port est publié ; l'image de production et `docker-compose.yml` la fixent ainsi. | `127.0.0.1` | Non |
+| `NODE_ENV` | Avec la valeur `production`, le serveur sert l'interface compilée (`client/build`), et répond par une erreur 404 tant qu'elle n'est pas construite ; sinon il sert `client/public`. En production, `initAdmin.js` ne génère aucun mot de passe (voir `ADMIN_PASSWORD`). Les fichiers Compose la fixent eux-mêmes. | Non définie | Non |
 | `MWI_DATA_PATH` | Docker Compose seulement : dossier de votre machine monté sur `/data`, qui doit contenir `mwi.db`. | `./data` | Non |
-| `MWI_CLIENT_PORT` | Docker Compose seulement (`docker-compose.yml`) : port de votre machine pour l'interface. | `3000` | Non |
-| `MWI_SERVER_PORT` | Docker Compose seulement : port de votre machine pour le serveur API. | `5001` | Non |
+| `MWI_CLIENT_PORT` | Docker Compose seulement (`docker-compose.yml`) : port de votre machine pour l'interface, publié sur `127.0.0.1`. | `3000` | Non |
+| `MWI_SERVER_PORT` | Docker Compose seulement : port de votre machine pour le serveur API, publié sur `127.0.0.1`. | `5001` | Non |
 
 ### Connexion à une base
 
@@ -184,10 +203,10 @@ Le navigateur garde une seule désignation, la dernière saisie, commune à tous
 **Première ouverture.** Le serveur ouvre une base à la première requête qui la désigne, la contrôle (`PRAGMA quick_check`, qui lit toute la base : la première connexion à une grosse base prend un moment), puis garde sa connexion ouverte pour toutes les requêtes qui désignent ce fichier, sous quelque nom que ce soit. Il n'écrit jamais dans le schéma d'une base. Trois règles en découlent :
 
 * **Remplacez le fichier d'une base par un renommage, quand personne n'y travaille** (restauration d'une sauvegarde, nouvelle version, copie faite par le moteur) : copiez la nouvelle version à côté, dans `DATA_ROOT`, puis renommez-la sous le nom de la base. À la requête suivante, le serveur constate que le fichier a changé et ouvre le nouveau ; l'ancienne connexion se ferme dès que les requêtes qui la tenaient ont répondu, que leur client soit resté ou parti. Une requête reçue s'exécute en effet jusqu'au bout même si son client part : une écriture dont l'onglet a été fermé entre-temps est faite, seule sa réponse se perd. Une écriture en cours au moment du renommage porte sur l'ancien fichier : SQLite l'y refuse, ou elle s'y fait juste avant et disparaît avec lui. Dans les deux cas elle est perdue, et `POST /api/tags` répond quand même `true`. Une copie écrite par-dessus le fichier lui-même garde la connexion sur un fichier en cours d'écriture : arrêtez alors le serveur avant de copier.
-* **À l'arrêt de `node server/src/start.js`** (signaux `SIGTERM` et `SIGINT`, Ctrl+C par exemple), le serveur cesse d'accepter des connexions et laisse finir les requêtes en cours, y compris celles dont le client est parti ; il ne ferme jamais une base sous l'une d'elles. Il sort au plus 8 secondes après le signal : avec le code 0 si toutes ont répondu et que les instructions SQL qu'elles ont mises en file se sont achevées, avec succès ou en erreur, sinon par un arrêt forcé (`SIGKILL`, que le shell rapporte comme le statut 137), après avoir écrit au journal le nombre de bases encore tenues par une requête. Ce nombre ne compte ni une requête qui ne tient aucune base, un envoi par exemple, ni une instruction SQL déjà mise en file, celles que `POST /api/deleteExpression` laisse après sa réponse par exemple : il peut valoir 0 alors que l'arrêt forcé coupe une requête ou une suppression. Un second signal l'arrête sur-le-champ. Ces 8 secondes valent tant que le serveur n'est pas figé. Une écriture de tags qui attend une base verrouillée par un autre programme peut le figer plus longtemps que `DB_BUSY_TIMEOUT_MS`, jusqu'à deux fois ce délai environ. Un signal reçu pendant le gel n'est traité qu'au dégel, et les 8 secondes ne courent qu'à partir de là ; un second signal reçu pendant le même gel est perdu. Sous Docker, le serveur est lancé par yarn, puis nodemon et babel-node (`yarn server`, ou `yarn standalone` dans l'image de développement) : que `docker stop` fasse parvenir son signal au serveur à travers cette chaîne n'est pas vérifié, nodemon reste en vie quand le processus qu'il a lancé s'arrête, et cet arrêt propre n'y est donc pas garanti.
+* **À l'arrêt de `node server/src/start.js`** (signaux `SIGTERM` et `SIGINT`, Ctrl+C par exemple), le serveur cesse d'accepter des connexions et laisse finir les requêtes en cours, y compris celles dont le client est parti ; il ne ferme jamais une base sous l'une d'elles. Il sort au plus 8 secondes après le signal : avec le code 0 si toutes ont répondu et que les instructions SQL qu'elles ont mises en file se sont achevées, avec succès ou en erreur, sinon par un arrêt forcé (`SIGKILL`, que le shell rapporte comme le statut 137), après avoir écrit au journal le nombre de bases encore tenues par une requête. Ce nombre ne compte ni une requête qui ne tient aucune base, un envoi par exemple, ni une instruction SQL déjà mise en file, celles que `POST /api/deleteExpression` laisse après sa réponse par exemple : il peut valoir 0 alors que l'arrêt forcé coupe une requête ou une suppression. Un second signal l'arrête sur-le-champ. Ces 8 secondes valent tant que le serveur n'est pas figé. Une écriture de tags qui attend une base verrouillée par un autre programme peut le figer plus longtemps que `DB_BUSY_TIMEOUT_MS`, jusqu'à deux fois ce délai environ. Un signal reçu pendant le gel n'est traité qu'au dégel, et les 8 secondes ne courent qu'à partir de là ; un second signal reçu pendant le même gel est perdu. Dans l'image de production, `node` est lancé directement, sous le processus d'init que posent les fichiers Compose (`init: true`), qui lui transmet le signal de `docker stop` ; celui-ci attend 10 secondes avant son propre arrêt forcé. Ce comportement est vérifié pour `node server/src/start.js` lancé hors Docker ; sous Docker, il repose sur ce processus d'init. Dans l'image de développement, le serveur passe par yarn, concurrently et nodemon (`yarn standalone`) : nodemon reste en vie quand le processus qu'il a lancé s'arrête, et cet arrêt propre n'y est pas garanti.
 * Le serveur ne reconstruit plus l'index `idx_media_dimensions` à la connexion. Une base dont un index a une racine invalide (erreur SQLite `invalid rootpage`) reçoit une erreur 422 : faites reconstruire l'index par le moteur, MyWebIntelligencePython, sur la base elle-même, après une sauvegarde et serveur arrêté, puis reconnectez-la.
 
-**Base occupée.** Une écriture sur une base qu'un autre programme tient verrouillée attend un peu plus de `DB_BUSY_TIMEOUT_MS` millisecondes (5000 par défaut), puis le serveur répond par une erreur 503. Deux routes font exception, défaut connu que cette version ne corrige pas : `POST /api/deleteExpression` répond `true` avant d'écrire, et `POST /api/tags` répond `true` même quand ses écritures échouent, ou par une erreur 500 quand le verrou interdit aussi la lecture. Leurs instructions attendent ce délai l'une après l'autre : quand le verrou laisse lire, `POST /api/tags` ne répond qu'au bout d'autant de délais qu'il a d'écritures, et pendant ce temps le serveur entier se fige par moments, plusieurs secondes d'affilée : toutes ses requêtes attendent, sur cette base, sur les autres et sur les routes qui n'en touchent aucune. Pendant une suppression d'expressions, seules les requêtes sur la même base attendent. Une instruction qui attend trop échoue sans que le client le sache, et un verrou levé entre deux instructions laisse une écriture partielle. Aucun job de l'API ni aucune commande du moteur ne doit donc tourner sur une base pendant une séance d'annotation.
+**Base occupée.** Une écriture sur une base qu'un autre programme tient verrouillée attend un peu plus de `DB_BUSY_TIMEOUT_MS` millisecondes (5000 par défaut), puis le serveur répond par une erreur 503. Deux routes font exception, défaut connu que cette version ne corrige pas : `POST /api/deleteExpression` répond `true` avant d'écrire, et `POST /api/tags` répond `true` même quand ses écritures échouent, ou par une erreur 503 quand le verrou interdit aussi la lecture. Leurs instructions attendent ce délai l'une après l'autre : quand le verrou laisse lire, `POST /api/tags` ne répond qu'au bout d'autant de délais qu'il a d'écritures, et pendant ce temps le serveur entier se fige par moments, plusieurs secondes d'affilée : toutes ses requêtes attendent, sur cette base, sur les autres et sur les routes qui n'en touchent aucune. Pendant une suppression d'expressions, seules les requêtes sur la même base attendent. Une instruction qui attend trop échoue sans que le client le sache, et un verrou levé entre deux instructions laisse une écriture partielle. Aucun job de l'API ni aucune commande du moteur ne doit donc tourner sur une base pendant une séance d'annotation.
 
 **Suppressions et connexion en POST.** `/api/deleteExpression`, `/api/deleteTaggedContent` et `/api/connect` ne répondent qu'en POST, identifiants dans le corps : `{"id": 12}` pour `/api/deleteTaggedContent`, `{"id": 12}` ou `{"id": [12, 13]}` pour `/api/deleteExpression`. Une adresse lue en base, celle d'une image par exemple, ne peut plus déclencher une suppression ni une connexion. Un GET sur ces chemins répond par une erreur 404. Un identifiant est un entier strictement positif, en nombre ou en chaîne de chiffres ; toute autre valeur (`0`, `1.5`, `"1abc"`, tableau vide, tableau pour `/api/deleteTaggedContent`) reçoit une erreur 400, et rien n'est supprimé.
 
@@ -223,7 +242,7 @@ Les tests du serveur utilisent le lanceur de tests intégré à Node.js (version
 yarn test
 ```
 
-Ils travaillent sur des bases temporaires, créées dans le dossier temporaire du système, et démarrent le serveur sur l'adresse locale `127.0.0.1`. Un seul fichier, `server/test/launch.test.js`, lance le vrai point d'entrée, qui écoute sur toutes les interfaces le temps du test. Les tests de l'interface se lancent à part :
+Ils travaillent sur des bases temporaires, créées dans le dossier temporaire du système, et démarrent le serveur sur l'adresse locale `127.0.0.1`. Deux fichiers, `server/test/launch.test.js` et `server/test/login-input.test.js`, lancent le vrai point d'entrée par `node`, sur `127.0.0.1` et sur un port que le système choisit (`PORT=0`) ; `launch.test.js` le lance aussi une fois sur l'adresse `::1`. `server/test/deploy-files.test.js` lit les Dockerfiles et les fichiers Compose, sans rien construire. Les tests de l'interface se lancent à part :
 
 ```bash
 CI=true yarn --cwd client test
@@ -231,62 +250,18 @@ CI=true yarn --cwd client test
 
 ## Authentification : Votre Compte Administrateur Initial
 
-Lors du tout premier lancement de MyWebClient (que ce soit avec Docker ou depuis les sources), un compte administrateur est automatiquement créé pour vous permettre de vous connecter. Voici comment cela fonctionne :
+Au tout premier lancement, par Docker, `yarn standalone` ou `yarn server`, `node server/src/initAdmin.js` crée le compte `admin`, de rôle `admin`, si la base des comptes n'en a pas encore ; `yarn start` ne lance que le serveur. Son adresse e-mail est celle de `ADMIN_EMAIL` (`admin@mywebclient.local` par défaut). Un compte `admin` déjà présent n'est jamais modifié : `ADMIN_PASSWORD` ne sert qu'à sa création.
 
-*   **Identifiant :** L'identifiant de ce premier compte administrateur est toujours `admin`. Vous n'avez pas besoin de le choisir, il est défini par défaut. Il n'y a pas d'adresse e-mail associée à ce compte administrateur initial.
+**Le mot de passe du compte `admin`.**
 
-*   **Mot de passe :** Vous avez deux scénarios pour le mot de passe :
-    1.  **Mot de passe généré automatiquement (comportement par défaut) :**
-        Si vous ne spécifiez rien de particulier, l'application va :
-        *   Créer un mot de passe **aléatoire et sécurisé** pour le compte `admin`.
-        *   Afficher ce mot de passe dans la **console** (le terminal où vous avez lancé la commande `docker compose up` ou `yarn standalone`). **Notez-le bien !**
-        *   L'application (via son script d'initialisation) sauvegardera également ce mot de passe dans un fichier nommé `admin_password.txt`. Ce fichier sera situé à la racine du dossier `MyWebClient` (ou dans `/app/admin_password.txt` si vous utilisez Docker). Il est créé pour votre commodité et n'est pas accessible directement via une requête web.
-        L'installation se poursuivra normalement avec ce mot de passe généré.
+* **Fourni**, par `ADMIN_PASSWORD` ou en argument de `initAdmin.js` : il n'est jamais affiché. C'est la seule voie quand `NODE_ENV` vaut `production`, donc avec l'image de production : sans lui, la création s'arrête sur une erreur qui nomme `ADMIN_PASSWORD` (code de sortie 1).
+* **Généré**, hors production et quand `ADMIN_PASSWORD` est vide : un mot de passe aléatoire s'affiche une seule fois, sur la sortie d'erreur, dans la ligne `Mot de passe admin généré, affiché cette seule fois : …`. Il n'est écrit nulle part ailleurs : notez-le aussitôt. Avec Docker Compose, il se lit dans le journal du conteneur (`docker compose logs mywebclient`) tant que ce journal est gardé.
 
-### Comment retrouver le mot de passe administrateur ?
+Pour fournir le mot de passe :
 
-Si vous avez oublié le mot de passe généré lors du premier lancement, ou si vous ne l'avez pas noté, vous pouvez le retrouver :
+*   **Avec Docker Compose :** ajoutez `ADMIN_PASSWORD=MonMotDePasseSecret` dans votre fichier `.env` (ou exportez la variable avant `docker compose up`).
 
-*   **En mode standalone (avec `yarn standalone`) :**
-    Le mot de passe est stocké dans le fichier `admin_password.txt` à la racine de votre projet `MyWebClient`. Vous pouvez l'ouvrir avec un éditeur de texte ou l'afficher dans votre terminal :
-    ```bash
-    cat admin_password.txt
-    ```
-    Le contenu sera sous la forme `admin:VOTRE_MOT_DE_PASSE`.
-
-*   **Avec Docker Compose :**
-    Le fichier `admin_password.txt` se trouve à l'intérieur du conteneur Docker, au chemin `/app/admin_password.txt`.  
-    Pour lire son contenu, utilisez la commande :
-    ```bash
-    docker compose exec mywebclient cat /app/admin_password.txt
-    ```
-    Cela affichera `admin:VOTRE_MOT_DE_PASSE` dans votre terminal.
-
-    Pour le copier sur votre machine hôte :
-    ```bash
-    docker compose cp mywebclient:/app/admin_password.txt ./admin_password.txt
-    ```
-
-    Vous pouvez également consulter les logs de démarrage du conteneur, car le mot de passe y est affiché lors de sa création :
-    ```bash
-    docker compose logs -f mywebclient
-    ```
-    Recherchez une ligne similaire à :  
-    `Mot de passe admin généré : VOTRE_MOT_DE_PASSE`
-
-    2.  **Choisir votre propre mot de passe (Optionnel, lors de la première installation uniquement) :**
-        Si vous préférez définir vous-même le mot de passe du compte `admin` **dès la création**, vous pouvez le faire en utilisant la variable d'environnement `ADMIN_PASSWORD` *avant* de lancer l'application pour la première fois. L'application utilisera alors le mot de passe que vous avez fourni.
-        **Attention :** Cette option n'est valable que pour la création initiale du compte. Si un compte `admin` existe déjà, cette variable sera ignorée.
-
-**En résumé :** L'application s'assure toujours qu'un compte `admin` existe avec un mot de passe. Si vous ne fournissez pas de mot de passe via `ADMIN_PASSWORD` lors du premier lancement, un mot de passe sécurisé sera automatiquement généré pour vous. L'installation ne sera pas bloquée.
-
-Voici comment spécifier `ADMIN_PASSWORD` si vous choisissez cette option :
-
-*   **Avec Docker Compose :**
-    Ajoutez `ADMIN_PASSWORD=MonMotDePasseSecret` dans votre fichier `.env` (ou exportez la variable avant `docker compose up`). Le mot de passe sera pris en compte lors du premier lancement.
-
-*   **Depuis les sources (avec `yarn standalone`) :**
-    Définissez la variable d'environnement `ADMIN_PASSWORD` avant de lancer la commande.
+*   **Depuis les sources :** définissez la variable avant de lancer la commande.
     Exemple (sur Linux/macOS) :
     ```bash
     ADMIN_PASSWORD=MonMotDePasseSecret yarn standalone
@@ -295,13 +270,23 @@ Voici comment spécifier `ADMIN_PASSWORD` si vous choisissez cette option :
     ```powershell
     $env:ADMIN_PASSWORD="MonMotDePasseSecret"; yarn standalone
     ```
-    Ou, vous pouvez aussi passer le mot de passe directement au script qui initialise l'administrateur (c'est un peu plus technique) :
+    Ou passez-le directement au script qui crée le compte, puis lancez `yarn standalone` :
     ```bash
     node server/src/initAdmin.js MonMotDePasseSecret
     ```
-    Puis lancez `yarn standalone`.
 
-**Important :** Si un compte admin existe déjà, ces méthodes pour définir le mot de passe ne fonctionneront pas. Elles servent uniquement lors de la *création* du premier compte.
+**Mot de passe perdu.** L'interface n'offre pas de lien « mot de passe oublié » et le serveur n'envoie aucun e-mail : la récupération par e-mail n'existe plus. Ce serveur n'a pas non plus de commande pour changer un mot de passe.
+
+**Connexion.** Un identifiant inconnu et un mot de passe faux reçoivent la même réponse, une erreur 401. Au cinquième mot de passe faux d'affilée, le compte est bloqué une heure (erreur 403) ; à l'échéance, son compteur d'échecs repart de zéro. Au-delà de 10 tentatives par minute depuis une même adresse (`AUTH_RATE_LIMIT_MAX` et `AUTH_RATE_LIMIT_WINDOW_MS`), le serveur répond par une erreur 429 jusqu'à la fin de la minute, sans lire la base des comptes. La déconnexion (`POST /api/auth/logout`, réponse 204) ne garde aucun état sur le serveur : un jeton reste valable jusqu'à son expiration, sept jours au plus ; pour fermer toutes les sessions, changez `JWT_SECRET` (voir les rôles, sous [Connexion à une base](#connexion-à-une-base)).
+
+**La base des comptes.** Les comptes vivent dans `admin.db` : hors Docker, au chemin de `ADMIN_DB_PATH`, ou dans le dossier de lancement ; avec Docker Compose, à `/state/admin.db` dans le conteneur, sur le volume nommé `mywebclient_state` (`mywebclient_state_dev` pour `docker-compose.yml`). Le serveur MyWebAPI vérifie les jetons de ce serveur et lit ces mêmes comptes : sa variable `MWIAPI_ADMIN_DB_PATH` doit désigner ce fichier par son chemin absolu, celui de `ADMIN_DB_PATH` hors Docker. Le fichier d'un volume nommé n'a pas de chemin sur votre machine : une API lancée hors Docker ne le voit pas, et une API en conteneur doit monter le même volume, ce que ces fichiers Compose ne prévoient pas.
+
+## Sécurité du serveur
+
+* Le serveur n'écoute que sur `127.0.0.1` sans `HOST`, et les fichiers Compose ne publient leurs ports que sur `127.0.0.1`.
+* Chaque réponse porte les en-têtes `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` et une politique de contenu (`Content-Security-Policy`) qui n'admet les scripts, les styles, les polices et les connexions que de l'origine du serveur, admet les images de toute origine et refuse tout objet comme toute mise en cadre de la page. Un script en ligne ne s'exécute pas : l'interface se construit donc sans script d'amorçage en ligne, ce que fait l'image de production ; un build fait à la main demande `INLINE_RUNTIME_CHUNK=false` (`NODE_OPTIONS=--openssl-legacy-provider INLINE_RUNTIME_CHUNK=false yarn --cwd client build`). Aucune réponse ne nomme Express.
+* Une erreur de base de données répond par son libellé et un identifiant de requête (`request_id`), jamais par le message de SQLite : le journal du serveur garde ce message sous le même identifiant. Avec un jeton, tout chemin inconnu sous `/api` répond par une erreur 404 en JSON, quelle que soit la méthode ; sans jeton, par une erreur 401.
+* Un jeton n'est accepté que s'il est un jeton d'accès : un jeton dont le claim `typ` existe et vaut autre chose que `access`, un jeton de rafraîchissement de l'API par exemple, reçoit une erreur 401.
 
 ## Commandes Docker utiles
 
