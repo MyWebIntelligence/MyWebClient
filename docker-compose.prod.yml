@@ -1,20 +1,26 @@
-version: '3.8'
-
 services:
   mywebclient:
     build:
       context: .
       dockerfile: Dockerfile.prod
+    # An init process is PID 1 and passes the signals on: node is never PID 1
+    init: true
+    # Published on the loopback of the host only
     ports:
-      - "${MWI_SERVER_PORT:-5001}:5001"
+      - "127.0.0.1:${MWI_SERVER_PORT:-5001}:5001"
     environment:
       NODE_ENV: production
-      PORT: ${PORT:-5001}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required, see .env.example}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
-      DATA_ROOT: ${DATA_ROOT:-/data}
+      ADMIN_DB_PATH: /state/admin.db
+      DATA_ROOT: /data
       MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-1100}
     volumes:
+      # The accounts survive the recreation of the container
+      - mywebclient_state:/state
       - ${MWI_DATA_PATH:-./data}:/data
     restart: always
+
+volumes:
+  mywebclient_state:

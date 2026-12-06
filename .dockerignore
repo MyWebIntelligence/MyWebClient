@@ -1,40 +1,29 @@
-.git
-.gitignore
-node_modules
-client/node_modules
-npm-debug.log
-Dockerfile*
-docker-compose*
-README.md
-LICENSE
-.vscode
-.idea
+# Nothing of the working tree enters the build context but what Dockerfile.prod copies: secrets,
+# accounts, research data, the history of the repository and local notes stay out, whatever their
+# name. Docker reads the rules in order and the last one that matches a file wins.
+*
 
-# Secrets, accounts and research data never enter an image.
-# At the root of the project, under the names the server gives them
-.env
-.env.*
-admin.db
-admin_password.txt
-data
-Data
-.Rhistory
-# Anywhere in the tree: databases with their side files and their copies, environment files,
-# the password file, logs
+# The build inputs: the manifests and lockfiles, then the sources of the interface and the server
+!package.json
+!yarn.lock
+!client/package.json
+!client/yarn.lock
+!client/public
+!client/src
+!server/src
+
+# Even inside the folders brought back: environment files, databases with their side files and
+# their copies, the password file, logs, what a transfer writes while it runs, installed packages.
+# These rules stay below every exception above.
+**/.env
+**/.env.*
 **/*.db
 **/*.db-*
 **/*.db.*
 **/*.db~
 **/*.sqlite*
-**/.env
-**/.env.*
 **/admin_password.txt
 **/*.log
-# Anywhere in the tree: what a transfer writes while it runs
 **/.upload-*.part
 **/.snapshots
-
-# The documented example is the only exception. The last rule that matches a file wins:
-# these two lines stay below every rule above
-!.env.example
-!**/.env.example
+**/node_modules

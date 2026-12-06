@@ -1,18 +1,50 @@
+# Étape de construction : dépendances installées depuis les lockfiles, interface construite
+FROM node:20-alpine AS build
+
+WORKDIR /app
+
+# Les manifestes d'abord : les couches d'installation ne se rejouent que s'ils changent
+COPY package.json yarn.lock ./
+COPY client/package.json client/yarn.lock client/
+RUN yarn --cwd client install --frozen-lockfile
+# Le postinstall de package.json (cd client && yarn install) ne trouve plus rien à installer
+RUN yarn install --frozen-lockfile
+
+COPY client/public client/public
+COPY client/src client/src
+COPY server/src server/src
+
+# Option OpenSSL que webpack 4 demande sous Node.js 17 et au-delà. Aucun script d'amorçage en
+# ligne dans index.html : la politique de contenu du serveur le bloquerait.
+RUN NODE_OPTIONS=--openssl-legacy-provider INLINE_RUNTIME_CHUNK=false yarn --cwd client build
+# nodemon ne sert qu'au développement (yarn server) : il n'entre pas dans l'étape d'exécution
+RUN rm -r node_modules/nodemon node_modules/.bin/nodemon
+
+# Étape d'exécution : le serveur, ses dépendances et l'interface construite, sous un utilisateur
+# qui n'est pas root. La racine n'a aucune dépendance de développement : son node_modules passe
+# tel quel, nodemon retiré.
 FROM node:20-alpine
 
 WORKDIR /app
 
-COPY . .
+ARG APP_UID=10001
+# /state reçoit admin.db, sur le volume que montent les fichiers compose, et appartient à
+# l'utilisateur du serveur
+RUN adduser -D -H -u "$APP_UID" mwi && mkdir /state && chown mwi /state
 
-# Installer les dépendances du serveur et du client
-RUN yarn install
+COPY --from=build /app/node_modules node_modules
+COPY --from=build /app/package.json package.json
+COPY --from=build /app/server/src server/src
+COPY --from=build /app/client/build client/build
 
-# Construire l'application client React pour la production
-WORKDIR /app/client
-# Ajout de cette ligne pour résoudre l'erreur OpenSSL
-ENV NODE_OPTIONS=--openssl-legacy-provider
-RUN yarn build
-WORKDIR /app
+# Le serveur écoute sur toutes les interfaces du conteneur, pour que ses ports publiés le joignent
+ENV NODE_ENV=production HOST=0.0.0.0 ADMIN_DB_PATH=/state/admin.db
 
-# La commande de démarrage du serveur
-CMD ["yarn", "server"]
+USER mwi
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD wget -q --spider "http://127.0.0.1:${PORT:-5001}/" || exit 1
+
+# Forme exec, sans shell de Docker autour : le shell de la commande crée le premier compte, puis
+# cède son processus à node, qui reçoit ainsi les signaux de docker stop. Les fichiers compose
+# posent init: true, pour que node ne soit pas le PID 1 du conteneur.
+CMD ["sh", "-c", "node server/src/initAdmin.js && exec node server/src/start.js"]
