@@ -1,7 +1,8 @@
 // Fichier: client/src/app/http.js
 // Description: Client HTTP unique de l'interface. Tous les appels axios passent par cette
 // instance, qui joint à chaque requête le jeton d'authentification stocké et, une fois une base
-// connectée, l'en-tête X-MWI-Database qui la désigne au serveur.
+// connectée, l'en-tête X-MWI-Database qui la désigne au serveur. Toute requête en échec passe par
+// un gestionnaire unique, que le contexte enregistre, avant de rejoindre son appelant.
 
 import axios from 'axios'
 
@@ -31,6 +32,26 @@ http.interceptors.request.use(config => {
         config.headers['X-MWI-Database'] = encodeURIComponent(database)
     }
     return config
+})
+
+// Gestionnaire des requêtes en échec, ou null
+let failureHandler = null
+
+/**
+ * Enregistre le gestionnaire unique des requêtes en échec : une réponse d'erreur du serveur comme
+ * une requête restée sans réponse (serveur arrêté, réseau coupé).
+ * @param {Function|null} handler - Reçoit l'erreur d'axios ; null retire le gestionnaire.
+ */
+export const setFailureHandler = handler => {
+    failureHandler = handler || null
+}
+
+// L'échec passe par le gestionnaire, puis le rejet suit son cours jusqu'à l'appelant
+http.interceptors.response.use(response => response, error => {
+    if (failureHandler) {
+        failureHandler(error)
+    }
+    return Promise.reject(error)
 })
 
 export default http

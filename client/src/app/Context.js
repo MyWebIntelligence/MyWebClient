@@ -5,12 +5,33 @@
 // Toutes les opérations de récupération et de modification de données transitent par ce contexte.
 
 import React, {Component} from 'react'
-import http, {setDatabase} from './http'
+import http, {setDatabase, setFailureHandler} from './http'
 import qs from 'qs'
 import {createDelay} from "./Util"
 
 export const DEFAULT_RELEVANCE = 0
 export const DEFAULT_DEPTH = 2
+
+/**
+ * Erreur à afficher pour une requête en échec : le statut, un message de l'interface qui reprend
+ * le libellé que le serveur a rendu (champ `error`), et l'identifiant de la ligne de son journal
+ * (champ `request_id`) quand il en rend un. Ni pile ni corps brut.
+ * @param {Error} error - Le rejet d'axios.
+ * @returns {{status: (number|null), message: string, requestId: (string|null)}} L'erreur.
+ */
+const describeFailure = error => {
+    const response = error && error.response
+    if (!response) {
+        return {status: null, message: 'Le serveur ne répond pas : la requête n\'a pas abouti', requestId: null}
+    }
+    const data = response.data
+    const label = data && typeof data.error === 'string' ? ` : ${data.error}` : ''
+    return {
+        status: response.status,
+        message: `La requête a échoué (statut ${response.status})${label}`,
+        requestId: data && typeof data.request_id === 'string' ? data.request_id : null,
+    }
+}
 
 // Crée un contexte React qui sera utilisé par les composants pour accéder à l'état et aux fonctions.
 export const Context = React.createContext()
@@ -24,7 +45,8 @@ export const Context = React.createContext()
  * et les rechargements qu'elle enchaîne terminés, rejetée si l'une de ces requêtes échoue, sauf
  * le refus de connexion, que setDb traite (connectionError) avant de se résoudre. Sans requête à
  * émettre (identifiant null), elle renvoie une promesse déjà résolue. Les fonctions de filtre et
- * de pagination ne renvoient rien.
+ * de pagination ne renvoient rien. Toute requête en échec, quel que soit son appelant, écrit
+ * `lastError`, que le bandeau d'erreur affiche, et rabaisse les indicateurs de chargement.
  */
 export class ConfigContext extends Component {
     constructor(props) {
@@ -58,12 +80,32 @@ export class ConfigContext extends Component {
             taggedContent: [],
             allTaggedContent: null,
             allTaggedContentTS: null,
-            currentTagFilter: null
+            currentTagFilter: null,
+            // Dernière requête en échec : {status, message, requestId}, ou null
+            lastError: null
         }
         this.state = this.initialState
         // Numéro de la dernière demande de connexion (setDb) : la réponse d'une demande plus
         // ancienne, arrivée après celle d'une plus récente, ne change plus rien
         this.connectRequest = 0
+    }
+
+    componentDidMount() {
+        setFailureHandler(this.reportFailure)
+    }
+
+    componentWillUnmount() {
+        setFailureHandler(null)
+    }
+
+    // Requête en échec, signalée par http.js avant que son appelant n'en reçoive le rejet :
+    // l'erreur s'affiche, et une connexion ou un chargement de liste ne reste pas en cours
+    reportFailure = error => {
+        this.setState({
+            lastError: describeFailure(error),
+            connecting: false,
+            isLoadingExpressions: false,
+        })
     }
 
     // Retourne un timestamp basé sur window.performance.now().
@@ -500,6 +542,11 @@ export class ConfigContext extends Component {
                     reloads.push(this.getTaggedContent({expressionId: this.state.currentExpression.id}))
                 }
                 return Promise.all(reloads)
+            }, error => {
+                // Arbre refusé : l'arbre local, déjà posé, revient à celui du serveur, et le rejet
+                // suit son cours
+                const propagate = _ => Promise.reject(error)
+                return this.getTags(this.state.currentLand.id).then(propagate, propagate)
             })
         }
 

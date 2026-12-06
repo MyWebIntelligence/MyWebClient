@@ -11,6 +11,7 @@ import LandExplorer from '../LandExplorer/LandExplorer';
 import ExpressionExplorer from '../ExpressionExplorer/ExpressionExplorer';
 import DatabaseLocator from '../DatabaseLocator/DatabaseLocator';
 import DatabaseActions from '../DatabaseActions/DatabaseActions';
+import ErrorBanner from './ErrorBanner';
 import Login from '../Login';
 import './App.css';
 import 'react-sortable-tree/style.css';
@@ -18,12 +19,14 @@ import 'react-sortable-tree/style.css';
 /**
  * Composant MainApp.
  * Représente la structure principale de l'application une fois l'utilisateur connecté.
- * Inclut l'en-tête (DatabaseLocator), la barre latérale (LandExplorer) et la vue principale (ExpressionExplorer).
+ * Inclut l'en-tête (DatabaseLocator), la barre latérale (LandExplorer) et la vue principale (ExpressionExplorer),
+ * et le bandeau de la dernière requête en échec (ErrorBanner).
  * Enveloppe ses enfants dans le ConfigContext pour leur donner accès à l'état global.
  */
 function MainApp({ onLogout }) {
     return (
         <ConfigContext>
+            <ErrorBanner />
             <div className="App">
                 <header className="App-header">
                     <div className="p-3" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px" }}>

@@ -11,6 +11,7 @@ jest.mock('./http', () => ({
     __esModule: true,
     default: {get: jest.fn(), post: jest.fn()},
     setDatabase: jest.fn(),
+    setFailureHandler: jest.fn(),
 }))
 
 const reply = data => Promise.resolve({data: data})

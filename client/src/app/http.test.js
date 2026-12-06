@@ -2,7 +2,7 @@
 // Description: Tests du client HTTP partagé. L'adaptateur d'axios est remplacé pour chaque
 // requête : aucune requête ne quitte le test et les en-têtes transmis se relisent.
 
-import http, {setDatabase} from './http'
+import http, {setDatabase, setFailureHandler} from './http'
 
 // Stands in for the network: resolves with the config the adapter received.
 const echoAdapter = config => Promise.resolve({
@@ -59,4 +59,27 @@ test('sends a database name outside ASCII encoded as a URI component', async () 
     const res = await http.get('/api/lands', {adapter: echoAdapter})
 
     expect(res.config.headers['X-MWI-Database']).toBe('%C3%A9t%C3%A9.db')
+})
+
+test('failed response reaches the registered handler', async () => {
+    const handler = jest.fn()
+    // Refused with an error status, as axios rejects it; and left unanswered, with no response
+    const refused = Object.assign(new Error('Request failed with status code 503'), {
+        response: {status: 503, data: {error: 'Database is busy'}, headers: {}},
+    })
+    const unanswered = new Error('Network Error')
+    setFailureHandler(handler)
+
+    // The caller still gets the rejection
+    await expect(http.get('/api/lands', {adapter: () => Promise.reject(refused)})).rejects.toBe(refused)
+    await expect(http.post('/api/tags', {}, {adapter: () => Promise.reject(unanswered)})).rejects.toBe(unanswered)
+    await http.get('/api/lands', {adapter: echoAdapter})
+
+    // Each failure once, the success not at all
+    expect(handler.mock.calls).toEqual([[refused], [unanswered]])
+
+    // Without a handler, the failure only reaches the caller
+    setFailureHandler(null)
+    await expect(http.get('/api/lands', {adapter: () => Promise.reject(refused)})).rejects.toBe(refused)
+    expect(handler).toHaveBeenCalledTimes(2)
 })

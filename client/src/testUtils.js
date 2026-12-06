@@ -89,6 +89,27 @@ export const refuse = (status, data = {error: 'refused'}) => Promise.reject(Obje
     {response: {status: status, data: data}}
 ))
 
+// A request that the server never answered, as axios rejects it when the server is down
+export const unanswered = () => Promise.reject(new Error('Network Error'))
+
+/**
+ * Passes a failed request to the failure handler that the context registered, as the interceptor
+ * of http.js does before the caller gets the rejection, and returns the rejection. The test file
+ * simulates http.js: its setFailureHandler records the handler. Without a handler registered, the
+ * rejection only reaches the caller.
+ * @param {Function} setFailureHandler - The simulated setFailureHandler of the test file.
+ * @param {Promise} rejection - A failed request, from refuse or unanswered.
+ */
+export const reported = (setFailureHandler, rejection) => {
+    // The handler last registered, as in http.js: null once the context has removed it
+    const calls = setFailureHandler.mock.calls
+    const handler = calls.length > 0 ? calls[calls.length - 1][0] : null
+    if (handler) {
+        rejection.catch(handler)
+    }
+    return rejection
+}
+
 /**
  * An implementation for the simulated http.get or http.post: each request gets the answer of the
  * handler of its path, called with the body and the full URL. A request that no handler serves

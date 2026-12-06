@@ -4,13 +4,14 @@
 // imitent celles du serveur. Un test qui fige un défaut porte l'identifiant du constat.
 
 import qs from 'qs'
-import http, {setDatabase} from './http'
-import {REQUEST_FUNCTIONS, flushPromises, refuse, renderConfigContext, reply, route} from '../testUtils'
+import http, {setDatabase, setFailureHandler} from './http'
+import {REQUEST_FUNCTIONS, flushPromises, refuse, renderConfigContext, reply, reported, route, unanswered} from '../testUtils'
 
 jest.mock('./http', () => ({
     __esModule: true,
     default: {get: jest.fn(), post: jest.fn()},
     setDatabase: jest.fn(),
+    setFailureHandler: jest.fn(),
 }))
 
 const clone = value => JSON.parse(JSON.stringify(value))
@@ -953,4 +954,87 @@ test('rejected request rejects the returned promise', async () => {
     await expect(context().getExpressions(1)).rejects.toMatchObject({response: {status: 500}})
     await expect(context().deleteExpression(7)).rejects.toMatchObject({response: {status: 403}})
     await expect(context().getExpression(7)).rejects.toMatchObject({response: {status: 503}})
+})
+
+// Failed requests, reported in one place
+
+test('failed read sets error and clears loading flags', async () => {
+    const context = await connect()
+    // A deletion that the server has not answered yet raises the loading flag
+    context().deleteExpression(7)
+    expect(context().isLoadingExpressions).toBe(true)
+    http.get.mockImplementation(route({
+        '/api/expressions': () => reported(setFailureHandler, refuse(500, {error: 'Database error in getExpressions', request_id: 'f00d'})),
+        '/api/domain': () => reported(setFailureHandler, unanswered()),
+        // The page of a proxy, and a body whose error is not a label
+        '/api/tags': () => reported(setFailureHandler, refuse(502, '<html><body>Bad gateway</body></html>')),
+        '/api/taggedContent': () => reported(setFailureHandler, refuse(500, {error: {code: 'SQLITE_ERROR'}})),
+    }))
+
+    // The rejection still reaches the caller
+    await expect(context().getExpressions(1)).rejects.toMatchObject({response: {status: 500}})
+
+    // The label of the server and the id of its log line, in a message of the interface
+    expect(pick(context(), ['lastError', 'isLoadingExpressions', 'connecting'])).toEqual({
+        lastError: {status: 500, message: 'La requête a échoué (statut 500) : Database error in getExpressions', requestId: 'f00d'},
+        isLoadingExpressions: false,
+        connecting: false,
+    })
+
+    // A server that does not answer at all
+    await expect(context().getDomain(4)).rejects.toThrow('Network Error')
+
+    expect(context().lastError).toEqual({status: null, message: 'Le serveur ne répond pas : la requête n\'a pas abouti', requestId: null})
+
+    // Neither a raw body nor anything but a label of the server reaches the message
+    await expect(context().getTags(1)).rejects.toMatchObject({response: {status: 502}})
+    expect(context().lastError).toEqual({status: 502, message: 'La requête a échoué (statut 502)', requestId: null})
+    await expect(context().getTaggedContent({landId: 1})).rejects.toMatchObject({response: {status: 500}})
+    expect(context().lastError).toEqual({status: 500, message: 'La requête a échoué (statut 500)', requestId: null})
+})
+
+test('failed connection load clears connecting flag', async () => {
+    http.post.mockImplementation(route({'/api/connect': () => reply({database: 'mwi.db'})}))
+    // The connection is accepted, then the land list fails
+    http.get.mockImplementation(route({'/api/lands': () => reported(setFailureHandler, refuse(503, {error: 'Database is busy'}))}))
+    const {context} = renderConfigContext()
+
+    await expect(context().setDb('mwi.db')).rejects.toMatchObject({response: {status: 503}})
+
+    expect(pick(context(), ['connecting', 'lastError'])).toEqual({
+        connecting: false,
+        lastError: {status: 503, message: 'La requête a échoué (statut 503) : Database is busy', requestId: null},
+    })
+})
+
+test('failed write sets error and resyncs local state', async () => {
+    const context = await connect()
+    http.post.mockImplementation(route({
+        '/api/tags': () => reported(setFailureHandler, refuse(503, {error: 'Database error committing tags', request_id: 'beef'})),
+    }))
+    const added = [...clone(TREE), {name: 'New tag', color: '#007bff', children: []}]
+
+    const saving = context().setTags(added)
+    // The tree in place first, as before the answer
+    expect(context().tags).toBe(added)
+    await expect(saving).rejects.toMatchObject({response: {status: 503}})
+
+    // The tree of the server again, and the error to show
+    expect(gets()).toEqual(['/api/tags?landId=1'])
+    expect(context().tags).toEqual(TREE)
+    expect(context().lastError).toEqual({
+        status: 503, message: 'La requête a échoué (statut 503) : Database error committing tags', requestId: 'beef',
+    })
+})
+
+test('the context registers its failure handler while mounted', () => {
+    const {context, unmount} = renderConfigContext()
+    const registered = setFailureHandler.mock.calls.map(([handler]) => handler)
+
+    unmount()
+
+    expect(registered).toEqual([expect.any(Function)])
+    expect(context().lastError).toBeNull()
+    // Unmounted, no failure reaches it any more
+    expect(setFailureHandler.mock.calls.map(([handler]) => handler)).toEqual([registered[0], null])
 })

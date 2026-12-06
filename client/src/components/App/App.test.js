@@ -7,13 +7,14 @@
 import React from 'react'
 import {act, fireEvent, render} from '@testing-library/react'
 import App from './App'
-import http from '../../app/http'
-import {flushPromises, route} from '../../testUtils'
+import http, {setFailureHandler} from '../../app/http'
+import {flushPromises, refuse, reported, route} from '../../testUtils'
 
 jest.mock('../../app/http', () => ({
     __esModule: true,
     default: {get: jest.fn(), post: jest.fn()},
     setDatabase: jest.fn(),
+    setFailureHandler: jest.fn(),
 }))
 
 const USER = {id: 1, username: 'reader', role: 'user'}
@@ -97,6 +98,27 @@ test('renders main app for authenticated user', async () => {
     // No database remembered: the first connection clears the designation and sends nothing
     waitForConnection()
     expect(http.post).not.toHaveBeenCalled()
+    expect(await settle()).toEqual({requests: 0, timers: 0})
+})
+
+test('failed request shows the error banner', async () => {
+    localStorage.setItem('auth_token', 'synthetic-test-token')
+    localStorage.setItem('dbFile', 'missing.db')
+    answerMe(USER)
+    // The connection to the remembered database is refused
+    http.post.mockImplementation(route({'/api/connect': () => reported(setFailureHandler, refuse(404, {error: 'Database not found'}))}))
+    const {container, getByText} = await mountApp()
+
+    waitForConnection()
+    await act(async () => {
+        await flushPromises()
+    })
+
+    expect(container.querySelector('[role="alert"]').textContent).toBe('La requête a échoué (statut 404) : Database not found×')
+    fireEvent.click(container.querySelector('button[aria-label="Fermer"]'))
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+    // The rest of the application stays in place
+    expect(getByText('Déconnexion')).toBeInTheDocument()
     expect(await settle()).toEqual({requests: 0, timers: 0})
 })
 

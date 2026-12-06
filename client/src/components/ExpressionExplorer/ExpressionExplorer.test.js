@@ -16,6 +16,7 @@ jest.mock('../../app/http', () => ({
     __esModule: true,
     default: {get: jest.fn(), post: jest.fn()},
     setDatabase: jest.fn(),
+    setFailureHandler: jest.fn(),
 }))
 
 const LAND = {id: 1, name: 'land one', description: 'synthetic', expressionCount: 120}
