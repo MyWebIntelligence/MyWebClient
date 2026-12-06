@@ -10,6 +10,7 @@
     "@testing-library/user-event": "^7.1.2",
     "axios": "^0.21.1",
     "bootstrap": "^4.4.1",
+    "dompurify": "3.4.17",
     "jquery": "3.5.1",
     "marked": "^4.0.10",
     "popper.js": "^1.16.1",

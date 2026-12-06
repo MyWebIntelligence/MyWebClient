@@ -83,6 +83,13 @@ test('renders title readable and media', () => {
     })
 })
 
+test('read mode renders the readable text without active HTML', () => {
+    const readable = 'Some **bold** text <img src="x.png" onerror="alert(1)"><script>alert(2)</script> and [a link](javascript:alert(3))'
+    const {container} = render({currentExpression: {...EXPRESSION, readable: readable}})
+
+    expect(readView(container).innerHTML).toBe('<p>Some <strong>bold</strong> text <img src="x.png"> and <a>a link</a></p>\n')
+})
+
 test('edit mode selection reports textarea offsets', () => {
     const {container, context} = render()
     fireEvent.click(button(container, 'Edit'))

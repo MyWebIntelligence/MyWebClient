@@ -8,6 +8,7 @@
 import React, {useCallback, useContext, useEffect, useRef, useState} from "react"
 import {Context} from '../../app/Context'
 import {hasModifier} from '../../app/Util'
+import {sanitizeHtml} from '../../app/sanitize'
 import {Badge, Button, ButtonGroup, ButtonToolbar, Carousel, Col, Form, Row} from "react-bootstrap"
 import TaggedContent from "../TagExplorer/TaggedContent"
 import * as marked from 'marked'
@@ -341,7 +342,9 @@ function Expression(props) {
                                             className="ExpressionExplorer-content-editable"
                                             onChange={onTextChange}
                                             onMouseUp={selectText}/>
-                            : <div dangerouslySetInnerHTML={{__html: marked.parse(content || '')}}
+                            // Le HTML brut que porte le markdown n'entre dans la page qu'assaini ;
+                            // la sélection d'un extrait cherche toujours dans le markdown brut
+                            : <div dangerouslySetInnerHTML={{__html: sanitizeHtml(marked.parse(content || ''))}}
                                 className="markdown-editor-content"
                                 onMouseUp={selectText}
                                 ref={textRef}
