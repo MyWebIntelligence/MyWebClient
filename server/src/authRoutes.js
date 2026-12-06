@@ -2,8 +2,9 @@
 // Description: Ce module définit les routes Express dédiées à l'authentification des utilisateurs.
 // Il gère la connexion, la déconnexion, la vérification de l'état d'authentification,
 // la demande de réinitialisation de mot de passe et la réinitialisation effective du mot de passe.
-// Utilise express-session pour la gestion des sessions, bcrypt pour le hachage des mots de passe,
-// et Resend pour l'envoi d'e-mails. Interagit avec AdminDB.js pour les opérations sur la base de données.
+// L'authentification tient dans un jeton JWT, le serveur n'en garde aucun état. Utilise bcrypt pour
+// le hachage des mots de passe, et Resend pour l'envoi d'e-mails. Interagit avec AdminDB.js pour
+// les opérations sur la base de données.
 
 import express from "express"
 import bcrypt from "bcrypt"
@@ -29,72 +30,118 @@ const adminDB = AdminDB.connectAdminDB() // Initialise la connexion à la base d
 /**
  * Vérifie un jeton émis par ce serveur : signature HS256 par JWT_SECRET et date d'expiration.
  * Seul point de vérification des jetons : /api/auth/me et les gardes de app.js passent par lui.
+ * Seul un jeton d'accès passe. L'API signe du même secret ses jetons d'accès et de rafraîchissement
+ * et les distingue par le claim `typ` ; un jeton sans ce claim, comme ceux que ce serveur émet, est
+ * un jeton d'accès, ainsi que l'API le tient.
  * @param {string} token - Le jeton, sans le préfixe "Bearer ".
  * @returns {object} Les claims du jeton (id, username, role, iat, exp).
- * @throws {Error} Si le jeton est mal formé, expiré, signé par un autre secret ou par un autre algorithme.
+ * @throws {Error} Si le jeton est mal formé, expiré, signé par un autre secret ou par un autre
+ * algorithme, ou si son claim `typ` est présent et vaut autre chose que "access".
  */
-const verifyToken = (token) => jwt.verify(token, JWT_SECRET, { algorithms: [JWT_ALGORITHM] })
+const verifyToken = (token) => {
+    const claims = jwt.verify(token, JWT_SECRET, { algorithms: [JWT_ALGORITHM] })
+    if (Object.hasOwn(claims, "typ") && claims.typ !== "access") {
+        throw new Error("Jeton refusé : ce n'est pas un jeton d'accès")
+    }
+    return claims
+}
 
-// Suppression de la gestion de session : tout est géré par JWT désormais
+// Compte inconnu ou mot de passe faux : même statut et même corps. Le temps de réponse (aucune
+// comparaison bcrypt pour un compte inconnu) et le blocage, propre à un compte existant, le
+// laissent encore deviner
+const LOGIN_REFUSED = "Identifiant ou mot de passe incorrect"
+const ACCOUNT_BLOCKED = "Compte bloqué temporairement"
+
+// Un compte est bloqué tant que l'échéance de son blocage est à venir
+const isBlocked = (user) => Boolean(user.is_blocked && user.blocked_until && new Date(user.blocked_until) > new Date())
+
+// Identifiant et mot de passe doivent être des chaînes non vides
+const isFilledString = (value) => typeof value === "string" && value !== ""
 
 /**
  * Route POST /api/auth/login
  * Gère la tentative de connexion d'un utilisateur.
  * Vérifie l'identifiant et le mot de passe, gère les tentatives échouées et le blocage de compte.
- * En cas de succès, initialise la session utilisateur et retourne les informations de l'utilisateur.
- * @param {object} req.body - Doit contenir `identifier` (username ou email) et `password`.
+ * En cas de succès, remet à zéro le compteur d'échecs et le blocage échu, et retourne un jeton et
+ * les informations de l'utilisateur.
+ * @param {object} req.body - Doit contenir `identifier` (username ou email) et `password`, deux
+ * chaînes non vides, sinon 400 avant toute lecture du compte.
  * @returns {object} JSON avec `success: true` et `user` en cas de succès, ou `error` en cas d'échec.
  */
 router.post("/login", (req, res) => {
     const { identifier, password } = req.body
+    if (!isFilledString(identifier) || !isFilledString(password)) {
+        return res.status(400).json({ error: "Identifiant et mot de passe requis" })
+    }
     AdminDB.findUser(identifier, async (err, user) => {
-        if (err || !user) {
-            return res.status(401).json({ error: "Utilisateur non trouvé" })
-        }
-        if (user.is_blocked && user.blocked_until && new Date(user.blocked_until) > new Date()) {
-            return res.status(403).json({ error: "Compte bloqué temporairement" })
-        }
-        const match = await bcrypt.compare(password, user.password_hash)
-        if (!match) {
-            // Incrémenter compteur d'échecs, bloquer si besoin
-            AdminDB.incrementFailedAttempts(user.id, 5, (err2) => {
-                AdminDB.addAccessLog({ user_id: user.id, ip: req.ip, status: "failure", reason: "bad password" }, () => {})
-                if (err2) {
-                    return res.status(500).json({ error: "Erreur lors de la gestion du blocage" })
-                }
-                // Vérifier si l'utilisateur est maintenant bloqué
-                AdminDB.findUser(user.id, (err3, updatedUser) => {
-                    if (updatedUser && updatedUser.is_blocked && updatedUser.blocked_until && new Date(updatedUser.blocked_until) > new Date()) {
-                        return res.status(403).json({ error: "Compte bloqué temporairement" })
+        // Rappel asynchrone : une erreur levée dans son corps, celle de bcrypt.compare par exemple,
+        // se journalise et rend 500, au lieu d'un rejet non traité qui arrêterait le serveur
+        try {
+            if (err || !user) {
+                return res.status(401).json({ error: LOGIN_REFUSED })
+            }
+            if (isBlocked(user)) {
+                AdminDB.addAccessLog({ user_id: user.id, ip: req.ip, status: "blocked", reason: "account blocked" }, () => {})
+                return res.status(403).json({ error: ACCOUNT_BLOCKED })
+            }
+            const match = await bcrypt.compare(password, user.password_hash)
+            if (!match) {
+                // Incrémenter compteur d'échecs, bloquer si besoin
+                const countFailure = () => AdminDB.incrementFailedAttempts(user.id, 5, (err2) => {
+                    AdminDB.addAccessLog({ user_id: user.id, ip: req.ip, status: "failure", reason: "bad password" }, () => {})
+                    if (err2) {
+                        return res.status(500).json({ error: "Erreur lors de la gestion du blocage" })
                     }
-                    return res.status(401).json({ error: "Mot de passe incorrect" })
+                    // Vérifier si l'utilisateur est maintenant bloqué
+                    AdminDB.findUserById(user.id, (err3, updatedUser) => {
+                        if (updatedUser && isBlocked(updatedUser)) {
+                            return res.status(403).json({ error: ACCOUNT_BLOCKED })
+                        }
+                        return res.status(401).json({ error: LOGIN_REFUSED })
+                    })
                 })
+                // Un blocage encore inscrit est échu, sinon la route aurait répondu 403 : compteur
+                // et blocage sont remis à zéro avant de compter cet échec, qui devient le premier
+                if (user.is_blocked) {
+                    AdminDB.resetFailedAttempts(user.id, (resetErr) => {
+                        if (resetErr) {
+                            return res.status(500).json({ error: "Erreur lors de la gestion du blocage" })
+                        }
+                        countFailure()
+                    })
+                } else {
+                    countFailure()
+                }
+                return
+            }
+            // Remettre à zéro compteur d'échecs et blocage échu, générer le JWT, noter la connexion
+            AdminDB.resetFailedAttempts(user.id, () => {})
+            const payload = { id: user.id, username: user.username, role: user.role }
+            const token = jwt.sign(payload, JWT_SECRET, { algorithm: JWT_ALGORITHM, expiresIn: JWT_EXPIRES_IN })
+            AdminDB.updateLastSession(user.id, () => {})
+            AdminDB.addAccessLog({ user_id: user.id, ip: req.ip, status: "success", reason: "login" }, () => {})
+            res.json({
+                success: true,
+                token,
+                user: { id: user.id, username: user.username, role: user.role, last_session: user.last_session }
             })
-            return
+        } catch (loginErr) {
+            console.error(`[Connexion] Vérification du mot de passe impossible: ${loginErr.message}`)
+            if (!res.headersSent) {
+                res.status(500).json({ error: "Erreur lors de la connexion" })
+            }
         }
-        // Réinitialiser compteur d'échecs, générer le JWT, mettre à jour la session
-        AdminDB.resetFailedAttempts(user.id, () => {})
-        const payload = { id: user.id, username: user.username, role: user.role }
-        const token = jwt.sign(payload, JWT_SECRET, { algorithm: JWT_ALGORITHM, expiresIn: JWT_EXPIRES_IN })
-        AdminDB.updateLastSession(user.id, () => {})
-        AdminDB.addAccessLog({ user_id: user.id, ip: req.ip, status: "success", reason: "login" }, () => {})
-        res.json({
-            success: true,
-            token,
-            user: { id: user.id, username: user.username, role: user.role, last_session: user.last_session }
-        })
     })
 })
 
 /**
  * Route POST /api/auth/logout
- * Gère la déconnexion de l'utilisateur en détruisant sa session.
- * @returns {object} JSON avec `success: true`.
+ * Déconnexion sans état, comme celle de l'API : le serveur ne garde rien à détruire. Le client
+ * oublie son jeton, qui reste valide jusqu'à son expiration ; changer JWT_SECRET les révoque tous.
+ * @returns 204, sans corps.
  */
 router.post("/logout", (req, res) => {
-    req.session.destroy(() => {
-        res.json({ success: true })
-    })
+    res.status(204).end()
 })
 
 /**

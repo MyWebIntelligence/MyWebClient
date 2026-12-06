@@ -115,12 +115,13 @@ const incrementFailedAttempts = (userId, maxAttempts = 5, callback) => {
 }
 
 /**
- * Réinitialise le compteur des tentatives de connexion échouées pour un utilisateur (généralement après une connexion réussie).
+ * Réinitialise le compteur des tentatives de connexion échouées pour un utilisateur et lève son
+ * blocage (après une connexion réussie, ou avant de compter l'échec qui suit un blocage échu).
  * @param {number} userId - L'ID de l'utilisateur.
  * @param {Function} callback - Callback de la forme (err).
  */
 const resetFailedAttempts = (userId, callback) => {
-    const sql = `UPDATE users SET failed_attempts = 0 WHERE id = ?`
+    const sql = `UPDATE users SET failed_attempts = 0, is_blocked = 0, blocked_until = NULL WHERE id = ?`
     adminDB.run(sql, [userId], callback)
 }
 

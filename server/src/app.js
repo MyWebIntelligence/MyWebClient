@@ -28,8 +28,6 @@ const app = express() // Crée une instance de l'application Express
 app.use(express.json()) // Pour analyser les corps de requête JSON
 app.use(express.urlencoded({ extended: true })) // Pour analyser les corps de requête URL-encoded
 
-// Suppression du middleware de session : tout est géré par JWT désormais
-
 // Montage des routes d'authentification sous le préfixe /api/auth
 app.use('/api/auth', authRoutes)
 
