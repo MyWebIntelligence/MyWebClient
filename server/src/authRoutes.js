@@ -177,3 +177,6 @@ router.post("/reset", async (req, res) => {
 })
 
 export default router
+
+// Secret de signature des JWT, lu en un seul point : app.js l'importe pour vérifier les jetons.
+export { JWT_SECRET }
