@@ -229,9 +229,8 @@ test("POST /api/auth/recover and POST /api/auth/reset answer 404 with a token an
     const headers = { Authorization: `Bearer ${await login(app, user)}` }
     for (const [route, json] of [["/api/auth/recover", { email: user.email }], ["/api/auth/reset", { token: "any-token", newPassword }]]) {
         const response = await app.request(route, { method: "POST", json, headers })
-        // Only the status: the body of a 404 under the API prefix is not settled yet.
-        assert.equal(response.status, 404, route)
-        await response.arrayBuffer()
+        // The answer of any unknown path under the API prefix.
+        assert.deepEqual(await answer(response), { status: 404, body: { error: "Route d'API inconnue" } }, route)
     }
     assert.equal((await account(user.id)).reset_token, null)
 })

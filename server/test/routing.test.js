@@ -15,6 +15,7 @@ import { authed, createEngineDb, openDb, startApp } from "./helpers.js"
 
 const indexHtml = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "client", "public", "index.html")
 const noDatabase = { error: "Aucune base désignée : en-tête X-MWI-Database absent" }
+const unknownRoute = { error: "Route d'API inconnue" }
 
 // One well-formed call per route of the data router.
 const dataRoutes = [
@@ -206,9 +207,8 @@ test("GET /api/connect answers 404 and opens nothing", async (t) => {
     const readsOf = (db) => reads.mock.calls.filter(call => call.this.filename === fs.realpathSync(db)).length
 
     const response = await app.request(`/api/connect?db=${encodeURIComponent(path.basename(file))}`, { headers: await authed(app) })
-    // The text of the API fallback: no handler of the route has run.
-    assert.equal(response.status, 404)
-    assert.equal(await response.text(), "API route not found")
+    // The answer of the API fallback: no handler of the route has run.
+    assert.deepEqual(await answer(response), { status: 404, body: unknownRoute })
 
     // A connection to another database, asked once the 404 has come: once it is answered, an
     // opening the GET had started would have run its checks as well.
@@ -238,14 +238,32 @@ test("unknown API path answers 401 without a token", async () => {
     assert.deepEqual(await response.json(), { error: "Non authentifié" })
 })
 
-test("answers 404 with a text body on an unknown path under the API prefix", async () => {
-    const response = await app.request("/api/unknown", { headers: await authed(app) })
-    assert.equal(response.status, 404)
-    assert.equal(await response.text(), "API route not found")
+test("answers 404 in JSON on an unknown path under the API prefix, whatever the method", async () => {
+    for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
+        // The prefix itself, and in capitals: Express routes /API/lands as /api/lands.
+        for (const route of ["/api/unknown", "/api/auth/unknown", "/api", "/API/unknown"]) {
+            const response = await app.request(route, { method, headers: await authed(app) })
+            assert.match(response.headers.get("content-type"), /^application\/json/, `${method} ${route}`)
+            assert.deepEqual(await answer(response), { status: 404, body: unknownRoute }, `${method} ${route}`)
+        }
+    }
 })
 
 test("serves client/public/index.html on a path outside the API", async () => {
-    const response = await app.request("/reset-password")
+    // A path that only starts with the letters of the prefix is outside the API.
+    for (const route of ["/reset-password", "/apidocs"]) {
+        const response = await app.request(route)
+        assert.equal(response.status, 200, route)
+        assert.equal(await response.text(), fs.readFileSync(indexHtml, "utf8"), route)
+    }
+})
+
+test("serves a file of client/public as it is, outside production", async () => {
+    // express.static answers it; the fallback would send index.html instead. In production,
+    // static.test.js checks that client/public is never served.
+    const manifest = path.join(path.dirname(indexHtml), "manifest.json")
+    const response = await app.request("/manifest.json")
     assert.equal(response.status, 200)
-    assert.equal(await response.text(), fs.readFileSync(indexHtml, "utf8"))
+    assert.match(response.headers.get("content-type"), /^application\/json/)
+    assert.equal(await response.text(), fs.readFileSync(manifest, "utf8"))
 })

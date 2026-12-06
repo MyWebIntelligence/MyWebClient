@@ -15,7 +15,17 @@ import { closeAll, openDatabase } from "../src/databases.js"
 
 const holdWriteLock = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "hold-write-lock.js")
 const excerpt = { tagId: 4, expressionId: 2, text: "Another page", start: 0, end: 12 }
-const busy = { error: "Database error in setTaggedContent", details: "SQLITE_BUSY: database is locked" }
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+// A 503 for a locked database: its label and a request id, never the message of SQLite, which the
+// log keeps under the same id. `logged` is the mock of console.error.
+const assertBusy = (body, error, logged) => {
+    const { request_id: requestId, ...rest } = body
+    assert.deepEqual(rest, { error })
+    assert.match(requestId, uuid)
+    const lines = logged.mock.calls.map(call => call.arguments.join(" "))
+    assert.ok(lines.some(line => line.includes(requestId) && line.includes("SQLITE_BUSY: database is locked")), lines.join("\n"))
+}
 
 let app
 
@@ -70,13 +80,14 @@ const contentIds = async (file) => {
 test("POST /api/tagContent answers 503 while another process holds the write lock", async (t) => {
     const { file, headers } = await openedWith("200")
     const release = await holdLock(t, file)
+    const logged = t.mock.method(console, "error", () => {})
 
     const started = Date.now()
     const res = await tagContent(headers)
     const waited = Date.now() - started
 
     assert.equal(res.status, 503)
-    assert.deepEqual(await res.json(), busy)
+    assertBusy(await res.json(), "Database error in setTaggedContent", logged)
     // The server waited for the lock before it gave up.
     assert.ok(waited >= 150, `${waited} ms`)
     assert.equal(await release(), 0)
@@ -85,7 +96,7 @@ test("POST /api/tagContent answers 503 while another process holds the write loc
 
 // The other write routes, each with a well-formed body and the query of what it would change.
 // POST /api/tags and POST /api/deleteExpression are not among them: they answer true when their
-// writes fail, and POST /api/tags answers 500 when its first read fails (defects CLI-031 and
+// writes fail, and POST /api/tags answers 503 when its first read fails (defects CLI-031 and
 // CLI-028, still open).
 const writes = [
     ["/api/readable", { id: 3, content: "Rewritten text." }, "SELECT id, readable, readable_at FROM expression ORDER BY id"],
@@ -109,12 +120,13 @@ for (const [route, json, state] of writes) {
         const { file, headers } = await openedWith("200")
         const before = await rowsOf(file, state)
         const release = await holdLock(t, file)
+        const logged = t.mock.method(console, "error", () => {})
 
         const res = await app.request(route, { method: "POST", json, headers })
 
         const body = await res.json()
         assert.equal(res.status, 503, JSON.stringify(body))
-        assert.equal(body.details, "SQLITE_BUSY: database is locked")
+        assertBusy(body, body.error, logged)
         assert.equal(await release(), 0)
         assert.deepEqual(await rowsOf(file, state), before)
     })
@@ -135,11 +147,11 @@ test("POST /api/tags answers true under the write lock of another process and wr
     assert.deepEqual(await rowsOf(file, state), before)
 })
 
-// The handle on which POST /api/tags answered 500, its first read refused by an exclusive lock, is
+// The handle on which POST /api/tags answered 503, its first read refused by an exclusive lock, is
 // retired once its file is replaced by a rename and designated again. closeAll() resolves once
 // every close it waits for has ended, that of the retired handle included: the test waits for the
 // end of that close, not for a fixed delay.
-test("a handle on which POST /api/tags answered 500 under an exclusive lock closes once its file is replaced", { timeout: 10000 }, async (t) => {
+test("a handle on which POST /api/tags answered 503 under an exclusive lock closes once its file is replaced", { timeout: 10000 }, async (t) => {
     const { file, headers } = await openedWith("200")
     const handle = await openDatabase(path.basename(file))
     const release = await holdLock(t, file, "exclusive")
@@ -148,7 +160,7 @@ test("a handle on which POST /api/tags answered 500 under an exclusive lock clos
     // Nothing is prepared before the refused read: no statement is left for the garbage collector
     // to finalize, whose timing would decide the close
     assert.equal(prepare.mock.callCount(), 0)
-    assert.deepEqual({ status: res.status, error: (await res.json()).error }, { status: 500, error: "Database error fetching current tags" })
+    assert.deepEqual({ status: res.status, error: (await res.json()).error }, { status: 503, error: "Database error fetching current tags" })
     assert.equal(await release(), 0)
 
     const logged = t.mock.method(console, "error", () => {})

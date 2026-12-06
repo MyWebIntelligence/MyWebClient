@@ -6,6 +6,7 @@
 // le serveur n'écrit jamais dans le schéma d'une base.
 // Les fonctions de cet objet sont généralement exposées comme des points de terminaison API.
 
+import crypto from "crypto" // Pour l'identifiant d'une réponse d'erreur
 import Mercury from "@postlight/mercury-parser" // Utilisé pour extraire le contenu "lisible" d'URLs
 import { connectDatabase } from "./databases.js"
 
@@ -101,7 +102,7 @@ const getSiblingExpression = (offset, req, res) => {
             console.error("Error in getSiblingExpression query:", err.message);
             console.error("SQL:", sql);
             console.error("Params:", params);
-            res.status(500).json({ error: "Database error in getSiblingExpression", details: err.message });
+            sendDbError(res, err, "Database error in getSiblingExpression");
             return;
         }
         const response = row ? row.sibling : null;
@@ -122,10 +123,15 @@ const positiveId = value => {
     return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
-// Réponse d'une écriture que SQLite refuse : 503 quand la base est restée verrouillée par un autre
-// processus au-delà du délai d'attente (DB_BUSY_TIMEOUT_MS), 500 sinon. Le corps ne change pas.
+// Réponse d'une requête que la base, ou l'analyse d'une page par Mercury, a fait échouer : 503 quand
+// la base est restée verrouillée par un autre processus au-delà du délai d'attente
+// (DB_BUSY_TIMEOUT_MS), 500 sinon. Le client reçoit le libellé et un identifiant tiré pour cette
+// réponse ; le message de l'erreur, qui peut nommer une table, une colonne, un fichier ou une
+// adresse, ne va qu'au journal, avec le même identifiant.
 const sendDbError = (res, err, error) => {
-    res.status(err.code === 'SQLITE_BUSY' ? 503 : 500).json({ error, details: err.message });
+    const requestId = crypto.randomUUID();
+    console.error(`[Erreur] ${error} (requête ${requestId}): ${err.message}`);
+    res.status(err.code === 'SQLITE_BUSY' ? 503 : 500).json({ error, request_id: requestId });
 };
 
 const dbCheck = (res, callback) => {
@@ -134,7 +140,7 @@ const dbCheck = (res, callback) => {
     } catch (error) {
         console.error("Error in dbCheck callback execution:", error);
         if (res && typeof res.status === 'function') {
-            res.status(500).json({ error: "Internal server error during database operation", details: error.message });
+            sendDbError(res, error, "Internal server error during database operation");
         }
         return false;
     }
@@ -179,7 +185,7 @@ const DataQueries = {
         db.all(sql, (err, rows) => {
             if (err) {
                 console.error("Error in getLands query:", err.message);
-                res.status(500).json({ error: "Database error in getLands", details: err.message });
+                sendDbError(res, err, "Database error in getLands");
             } else {
                 res.json(rows || []);
             }
@@ -231,7 +237,7 @@ const DataQueries = {
         db.get(sql, params, (err, row) => {
             if (err) {
                 console.error("Error in getLand query:", err.message);
-                res.status(500).json({ error: "Database error in getLand", details: err.message });
+                sendDbError(res, err, "Database error in getLand");
             } else {
                 res.json(row || false); 
             }
@@ -296,7 +302,7 @@ const DataQueries = {
         db.all(sql, params, (err, rows) => {
             if (err) {
                 console.error("Error in getExpressions query:", err.message);
-                res.status(500).json({ error: "Database error in getExpressions", details: err.message });
+                sendDbError(res, err, "Database error in getExpressions");
             } else {
                 console.log("getExpressions query result count:", rows ? rows.length : 0);
                 res.json(rows || []);
@@ -338,7 +344,7 @@ const DataQueries = {
         db.get(sql, [domainId], (err, row) => {
             if (err) {
                 console.error("Error in getDomain query:", err.message);
-                res.status(500).json({ error: "Database error in getDomain", details: err.message });
+                sendDbError(res, err, "Database error in getDomain");
             } else {
                 res.json(row || null);
             }
@@ -389,7 +395,7 @@ const DataQueries = {
             if (err) {
                 console.error("Error in getExpression query:", err.message);
                 console.error("Expression ID:", expressionId);
-                res.status(500).json({ error: "Database error in getExpression", details: err.message });
+                sendDbError(res, err, "Database error in getExpression");
             } else {
                 console.log("getExpression result:", row ? "found" : "not found");
                 res.json(row || null);
@@ -424,7 +430,7 @@ const DataQueries = {
         db.get(sql, [expressionId], (err, row) => {
             if (err) {
                 console.error("Error in getReadable (SQL query):", err.message);
-                res.status(500).json({ error: "Database error in getReadable", details: err.message });
+                sendDbError(res, err, "Database error in getReadable");
                 return;
             }
 
@@ -434,11 +440,11 @@ const DataQueries = {
                         .then(result => { res.json(result.content); })
                         .catch(mercuryErr => {
                             console.error("Mercury parser error for URL", row.url, ":", mercuryErr);
-                            res.status(500).json({ error: "Error parsing content with Mercury", details: mercuryErr.message });
+                            sendDbError(res, mercuryErr, "Error parsing content with Mercury");
                         });
                 } catch (parseErr) {
                     console.error("Exception during Mercury.parse call for URL", row.url, ":", parseErr);
-                    res.status(500).json({ error: "Exception during content parsing", details: parseErr.message });
+                    sendDbError(res, parseErr, "Exception during content parsing");
                 }
             } else {
                 res.json(null); 
@@ -481,7 +487,7 @@ const DataQueries = {
             )
         } catch (err) { 
             console.error(`Exception in saveReadable for expression #${expressionId}:`, err);
-            res.status(500).json({ error: "Server exception during saveReadable", details: err.message });
+            sendDbError(res, err, "Server exception during saveReadable");
         }
     }),
 
@@ -567,7 +573,7 @@ const DataQueries = {
         db.all(sql, [landId, landId, landId], (err, rows) => { 
             if (err) {
                 console.error("Error in getTags query:", err.message);
-                res.status(500).json({ error: "Database error in getTags", details: err.message });
+                sendDbError(res, err, "Database error in getTags");
             } else {
                 res.json(buildTagTree(rows || []));
             }
@@ -591,7 +597,7 @@ const DataQueries = {
         db.all('SELECT id FROM tag WHERE land_id = ?', [landId], (err, currentDbRows) => {
             if (err) {
                 console.error("Error fetching current tags in setTags:", err.message);
-                res.status(500).json({ error: "Database error fetching current tags", details: err.message });
+                sendDbError(res, err, "Database error fetching current tags");
                 return;
             }
 
@@ -732,7 +738,7 @@ const DataQueries = {
         db.all(sql, params, (err, rows) => {
             if (err) {
                 console.error("Error in getTaggedContent query:", err.message);
-                res.status(500).json({ error: "Database error in getTaggedContent", details: err.message });
+                sendDbError(res, err, "Database error in getTaggedContent");
             } else {
                 res.json(rows || []);
             }

@@ -784,16 +784,28 @@ app.get('/api/db/download', requireAuth, requireRole('admin'), (req, res, next) 
 // ============================================
 
 // Gestion des routes client React : pour toutes les autres requêtes GET non-API, renvoyer index.html
-// Cela permet à React Router de gérer la navigation côté client.
-app.get('*', (req, res) => {
-    if (!req.path.startsWith('/api/')) {
-        res.sendFile(path.join(__dirname, '..', '..', 'client', 'public', 'index.html'));
-    } else {
-        // Si c'est une route API non trouvée, laisser Express gérer (404 par défaut)
-        // Ou gérer explicitement si nécessaire
-        res.status(404).send('API route not found');
+// Cela permet à React Router de gérer la navigation côté client. C'est celui du dossier statique,
+// client/build en production : sans build, la page répond 404, jamais par le gabarit brut de
+// client/public, que seul un build complète.
+app.get('*', (req, res, next) => {
+    // Le préfixe d'API, dans toute casse : Express route /API/lands comme /api/lands
+    if (/^\/api(\/|$)/i.test(req.path)) {
+        return next()
     }
+    res.sendFile(path.join(clientPath, 'index.html'), (sendErr) => {
+        if (!sendErr) return
+        if (sendErr.status === 404 && !res.headersSent) {
+            return res.status(404).json({ error: 'Interface non construite' })
+        }
+        next(sendErr)
+    });
 });
+
+// Tout chemin inconnu sous /api, quelle que soit la méthode : 404 en JSON. Sans jeton, la garde du
+// routeur de données a déjà répondu 401.
+app.use('/api', (req, res) => {
+    res.status(404).json({ error: "Route d'API inconnue" })
+})
 
 // Middleware d'erreur, placé après toutes les routes et après le repli : une erreur que personne
 // n'a rattrapée répond en JSON, sans pile ni chemin. Le journal reçoit la pile de l'erreur, jamais

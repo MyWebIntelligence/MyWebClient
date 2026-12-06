@@ -68,13 +68,15 @@ test("POST /api/tagContent accepts inverted bounds (defect CLI-033)", async () =
     ])
 })
 
-test("POST /api/tagContent answers 500 with the SQLite message for an unknown tag (defect CLI-027)", async () => {
+test("POST /api/tagContent answers 500 with a request id and no SQLite message", async (t) => {
+    t.mock.method(console, "error", () => {})
+    // An unknown tag: SQLite refuses the row on its foreign key (defect CLI-027 fixed).
     const res = await post("/api/tagContent", { tagId: 99, expressionId: 2, text: "Another page", start: 0, end: 12 })
 
-    await assertAnswer(res, 500, {
-        error: "Database error in setTaggedContent",
-        details: "SQLITE_CONSTRAINT: FOREIGN KEY constraint failed"
-    })
+    assert.equal(res.status, 500)
+    const { request_id: requestId, ...body } = await res.json()
+    assert.deepEqual(body, { error: "Database error in setTaggedContent" })
+    assert.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
     assert.deepEqual(await contentRows(), seedContents)
 })
 
@@ -141,9 +143,8 @@ test("POST /api/deleteTaggedContent accepts an id written as a string of digits"
 test("GET /api/deleteTaggedContent answers 404 and deletes nothing", async () => {
     const res = await get("/api/deleteTaggedContent?id=1")
 
-    // The text of the API fallback: no handler of the route has run.
-    assert.equal(res.status, 404)
-    assert.equal(await res.text(), "API route not found")
+    // The answer of the API fallback: no handler of the route has run.
+    await assertAnswer(res, 404, { error: "Route d'API inconnue" })
     assert.deepEqual(await contentRows(), seedContents)
 })
 
@@ -204,9 +205,8 @@ test("POST /api/deleteExpression answers 403 for a user token and deletes nothin
 test("GET /api/deleteExpression answers 404 and deletes nothing", async () => {
     const res = await get("/api/deleteExpression?id=1")
 
-    // The text of the API fallback: no handler of the route has run.
-    assert.equal(res.status, 404)
-    assert.equal(await res.text(), "API route not found")
+    // The answer of the API fallback: no handler of the route has run.
+    await assertAnswer(res, 404, { error: "Route d'API inconnue" })
     assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5, 6])
 })
 

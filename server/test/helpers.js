@@ -111,12 +111,14 @@ export const createEngineDb = async (directory = tempRoot()) => {
  * from the working directory of the server; an absolute path by default.
  * @param {number} [options.authRateLimitMax] - Logins allowed per minute and per address. The
  * default is far above what a test file sends: every login of the suite comes from 127.0.0.1.
+ * @param {boolean} [options.production] - NODE_ENV set to "production": the static files come
+ * from client/build; NODE_ENV is unset by default, and they come from client/public.
  * @returns {Promise<object>} url, root (temporary directory), adminDbPath, dataRoot (absolute in
  * either case), jwtSecret, request(route, options) and stop(). request() is fetch() on the
  * application, bounded to 5 s; the `json` option sends a JSON body, and a `signal` option
  * replaces the bound.
  */
-export const startApp = async ({ adminDbPath = path.join(tempRoot(), "admin.db"), relativeDataRoot = false, authRateLimitMax = 100000 } = {}) => {
+export const startApp = async ({ adminDbPath = path.join(tempRoot(), "admin.db"), relativeDataRoot = false, authRateLimitMax = 100000, production = false } = {}) => {
     assertUnderTmpdir(adminDbPath, "ADMIN_DB_PATH")
     if (started) throw new Error("startApp() runs once per test file")
     started = true
@@ -127,7 +129,8 @@ export const startApp = async ({ adminDbPath = path.join(tempRoot(), "admin.db")
     process.env.DATA_ROOT = relativeDataRoot ? "data" : dataRoot
     process.env.JWT_SECRET = jwtSecret
     delete process.env.RESEND_API_KEY // no real e-mail leaves the suite
-    delete process.env.NODE_ENV // static files always come from client/public
+    if (production) process.env.NODE_ENV = "production"
+    else delete process.env.NODE_ENV // static files come from client/public
     delete process.env.MAX_UPLOAD_SIZE_MB // the default upload limit applies
     delete process.env.DB_BUSY_TIMEOUT_MS // the default wait on a locked database applies
     process.env.AUTH_RATE_LIMIT_MAX = String(authRateLimitMax)
