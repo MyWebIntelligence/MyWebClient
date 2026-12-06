@@ -1,8 +1,9 @@
 // Fichier: server/src/AdminDB.js
 // Description: Ce module gère la connexion et les opérations CRUD (Create, Read, Update, Delete)
 // pour la base de données SQLite `admin.db`. Cette base de données stocke les informations
-// relatives aux utilisateurs (identifiants, mots de passe hashés, rôles, état de blocage),
-// les logs d'accès, et les tokens de réinitialisation de mot de passe.
+// relatives aux utilisateurs (identifiants, mots de passe hashés, rôles, état de blocage) et
+// les logs d'accès. Les colonnes du jeton de réinitialisation restent dans le schéma, sans lecteur :
+// la récupération de mot de passe par e-mail n'existe plus.
 
 import sqlite from "sqlite3"
 import fs from "fs" // Ajout de l'import fs
@@ -190,29 +191,7 @@ const getAccessLogs = (userId, callback) => {
 }
 
 /**
- * Définit ou met à jour le token de réinitialisation de mot de passe et sa date d'expiration pour un utilisateur (identifié par email).
- * @param {string} email - L'adresse e-mail de l'utilisateur.
- * @param {string} token - Le token de réinitialisation généré.
- * @param {string} expires - La date ISO d'expiration du token.
- * @param {Function} callback - Callback de la forme (err).
- */
-const setResetToken = (email, token, expires, callback) => {
-    const sql = `UPDATE users SET reset_token = ?, reset_token_expires = ? WHERE email = ?`
-    adminDB.run(sql, [token, expires, email], callback)
-}
-
-/**
- * Recherche un utilisateur par un token de réinitialisation de mot de passe valide (non expiré).
- * @param {string} token - Le token de réinitialisation.
- * @param {Function} callback - Callback de la forme (err, row) où row contient les données de l'utilisateur si trouvé.
- */
-const findUserByResetToken = (token, callback) => {
-    const sql = `SELECT * FROM users WHERE reset_token = ? AND reset_token_expires > CURRENT_TIMESTAMP`
-    adminDB.get(sql, [token], callback)
-}
-
-/**
- * Réinitialise le mot de passe d'un utilisateur et invalide le token de réinitialisation utilisé.
+ * Réinitialise le mot de passe d'un utilisateur et efface tout jeton de réinitialisation resté en base.
  * @param {number} userId - L'ID de l'utilisateur.
  * @param {string} newHash - Le nouveau hash du mot de passe.
  * @param {Function} callback - Callback de la forme (err).
@@ -234,7 +213,5 @@ export default {
     getAccessLogs,
     incrementFailedAttempts,
     resetFailedAttempts,
-    setResetToken,
-    findUserByResetToken,
     resetPassword
 }

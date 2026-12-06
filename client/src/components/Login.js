@@ -68,9 +68,6 @@ function Login({ onLogin }) {
                 <button className="btn btn-primary" type="submit" disabled={loading}>
                     {loading ? "Connexion..." : "Se connecter"}
                 </button>
-                <div style={{ marginTop: "15px", textAlign: "center" }}>
-                    <a href="/forgot-password">Mot de passe oublié ?</a>
-                </div>
             </form>
         </div>
     )

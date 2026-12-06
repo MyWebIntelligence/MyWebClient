@@ -14,7 +14,6 @@ services:
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required, see .env.example}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
-      RESEND_API_KEY: ${RESEND_API_KEY:-}
       DATA_ROOT: ${DATA_ROOT:-/data}
       MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-1100}
     volumes:

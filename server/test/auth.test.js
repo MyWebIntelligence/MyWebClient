@@ -1,6 +1,7 @@
 // File: server/test/auth.test.js
-// Characterization of the five authentication routes: each test freezes what the server answers
-// today, defects included, and a test that freezes a defect names its finding.
+// Characterization of the three authentication routes, and of the two recovery paths, now
+// removed: each test freezes what the server answers today, defects included, and a test that
+// freezes a defect names its finding.
 // Each login test seeds its own account. The logins whose body the route refuses, a field missing
 // or not a string, are sent in login-input.test.js to a server launched as a separate process.
 // The tests of the block move a mocked clock (Date only, through the mock of node:test) and give
@@ -20,7 +21,7 @@ const refused = { status: 401, body: { error: "Identifiant ou mot de passe incor
 const blocked = { status: 403, body: { error: "Compte bloqué temporairement" } }
 const failureLog = { status: "failure", reason: "bad password", ip: "127.0.0.1" }
 const blockedLog = { status: "blocked", reason: "account blocked", ip: "127.0.0.1" }
-const noMailService = { error: "Service d'envoi d'e-mail non configuré (RESEND_API_KEY manquant)" }
+const unauthenticated = { status: 401, body: { error: "Non authentifié" } }
 const oneHour = 60 * 60 * 1000
 
 let app
@@ -187,56 +188,66 @@ test("GET /api/auth/me answers 200 with the account", async () => {
     })
 })
 
-test("POST /api/auth/recover answers 501 without RESEND_API_KEY", async () => {
+// The password recovery by e-mail is gone (CLI-022): its two paths answer 401 without a token, as
+// every unknown path under the API prefix does behind the guard of the data routes.
+
+test("POST /api/auth/recover answers 401 without a token", async () => {
     const user = await seedUser(app)
     const response = await post("/api/auth/recover", { email: user.email })
-    assert.deepEqual(await answer(response), { status: 501, body: noMailService })
+    assert.deepEqual(await answer(response), unauthenticated)
 })
 
-test("POST /api/auth/recover writes a reset token for a known address", async () => {
+test("POST /api/auth/recover answers 401 without a token and writes no reset token", async () => {
     const user = await seedUser(app)
-    const sent = Date.now()
     const response = await post("/api/auth/recover", { email: user.email })
-    const answered = Date.now()
-    assert.deepEqual(await answer(response), { status: 501, body: noMailService })
+    assert.deepEqual(await answer(response), unauthenticated)
 
-    // The token is stored although no e-mail carries it; it expires one hour later, in ISO form.
     const { reset_token, reset_token_expires } = await account(user.id)
-    assert.match(reset_token, /^[0-9a-f]{64}$/)
-    const expires = Date.parse(reset_token_expires)
-    assert.equal(new Date(expires).toISOString(), reset_token_expires)
-    assert.ok(expires >= sent + oneHour && expires <= answered + oneHour, `unexpected expiry: ${reset_token_expires}`)
+    assert.deepEqual({ reset_token, reset_token_expires }, { reset_token: null, reset_token_expires: null })
 })
 
-test("POST /api/auth/recover answers 501 for an unknown address too", async () => {
+test("POST /api/auth/recover answers 401 for an unknown address too", async () => {
     const response = await post("/api/auth/recover", { email: "nobody@example.invalid" })
-    assert.deepEqual(await answer(response), { status: 501, body: noMailService })
+    assert.deepEqual(await answer(response), unauthenticated)
 })
 
-test("POST /api/auth/reset answers 400 on a weak password", async () => {
-    const response = await post("/api/auth/reset", { token: "any-token", newPassword: "weak" })
-    assert.deepEqual(await answer(response), { status: 400, body: { error: "Mot de passe trop faible" } })
-})
-
-test("POST /api/auth/reset answers 400 on an unknown token", async () => {
-    const response = await post("/api/auth/reset", { token: "unknown-token", newPassword })
-    assert.deepEqual(await answer(response), { status: 400, body: { error: "Token invalide ou expiré" } })
-})
-
-test("POST /api/auth/reset answers 200 and replaces the hash with a token that expired at 00:00 UTC today (defect CLI-022)", async () => {
+test("POST /api/auth/recover and POST /api/auth/reset answer 404 with a token and write no reset token", async () => {
     const user = await seedUser(app)
-    const { password_hash: previousHash } = await account(user.id)
-    // The expiry is stored as an ISO string and compared, as text, with CURRENT_TIMESTAMP
-    // ("YYYY-MM-DD HH:MM:SS"): on the same day the "T" sorts after the space, so a token that
-    // expired at midnight UTC is accepted until the end of the day.
-    const expires = `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`
+    const headers = { Authorization: `Bearer ${await login(app, user)}` }
+    for (const [route, json] of [["/api/auth/recover", { email: user.email }], ["/api/auth/reset", { token: "any-token", newPassword }]]) {
+        const response = await app.request(route, { method: "POST", json, headers })
+        // Only the status: the body of a 404 under the API prefix is not settled yet.
+        assert.equal(response.status, 404, route)
+        await response.arrayBuffer()
+    }
+    assert.equal((await account(user.id)).reset_token, null)
+})
+
+test("POST /api/auth/reset answers 401 on a weak password", async () => {
+    const response = await post("/api/auth/reset", { token: "any-token", newPassword: "weak" })
+    assert.deepEqual(await answer(response), unauthenticated)
+})
+
+test("POST /api/auth/reset answers 401 on an unknown token", async () => {
+    const response = await post("/api/auth/reset", { token: "unknown-token", newPassword })
+    assert.deepEqual(await answer(response), unauthenticated)
+})
+
+test("POST /api/auth/reset answers 401 and keeps the password hash for a stored token", async () => {
+    const user = await seedUser(app)
+    // A token that the removed recovery could have stored, valid for one more hour.
+    const expires = new Date(Date.now() + oneHour).toISOString()
     await accounts.run("UPDATE users SET reset_token = ?, reset_token_expires = ? WHERE id = ?", ["synthetic-reset-token", expires, user.id])
+    const before = await account(user.id)
 
     const response = await post("/api/auth/reset", { token: "synthetic-reset-token", newPassword })
-    assert.deepEqual(await answer(response), { status: 200, body: { success: true } })
+    assert.deepEqual(await answer(response), unauthenticated)
 
     const { password_hash, reset_token, reset_token_expires } = await account(user.id)
-    assert.notEqual(password_hash, previousHash)
-    assert.equal(await bcrypt.compare(newPassword, password_hash), true)
-    assert.deepEqual({ reset_token, reset_token_expires }, { reset_token: null, reset_token_expires: null })
+    assert.deepEqual({ password_hash, reset_token, reset_token_expires }, {
+        password_hash: before.password_hash,
+        reset_token: "synthetic-reset-token",
+        reset_token_expires: expires
+    })
+    assert.equal(await bcrypt.compare(user.password, password_hash), true)
 })

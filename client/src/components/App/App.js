@@ -12,8 +12,6 @@ import ExpressionExplorer from '../ExpressionExplorer/ExpressionExplorer';
 import DatabaseLocator from '../DatabaseLocator/DatabaseLocator';
 import DatabaseActions from '../DatabaseActions/DatabaseActions';
 import Login from '../Login';
-import ForgotPassword from '../ForgotPassword'; // Importer ForgotPassword
-import ResetPassword from '../ResetPassword';   // Importer ResetPassword
 import './App.css';
 import 'react-sortable-tree/style.css';
 
@@ -53,8 +51,8 @@ function MainApp({ onLogout }) {
  * Composant App racine.
  * Gère l'état d'authentification de l'utilisateur et le routage de l'application.
  * Au chargement, tente de récupérer les informations de l'utilisateur connecté via l'API /api/auth/me.
- * Affiche un écran de chargement, puis soit les routes d'authentification (Login, ForgotPassword, ResetPassword)
- * si l'utilisateur n'est pas connecté, soit le MainApp si l'utilisateur est connecté.
+ * Affiche un écran de chargement, puis soit la page de connexion (Login) si l'utilisateur
+ * n'est pas connecté, soit le MainApp si l'utilisateur est connecté.
  */
 function App() {
     const [user, setUser] = useState(undefined); // undefined = loading, null = non connecté
@@ -109,12 +107,6 @@ function App() {
             <Switch>
                 <Route path="/login">
                     {!user ? <Login onLogin={handleLogin} /> : <Redirect to="/" />}
-                </Route>
-                <Route path="/forgot-password">
-                    {!user ? <ForgotPassword /> : <Redirect to="/" />}
-                </Route>
-                <Route path="/reset-password">
-                    {!user ? <ResetPassword /> : <Redirect to="/" />}
                 </Route>
                 <Route path="/">
                     {user ? <MainApp onLogout={handleLogout} /> : <Redirect to="/login" />}

@@ -1,10 +1,10 @@
 // Fichier: server/src/authRoutes.js
 // Description: Ce module définit les routes Express dédiées à l'authentification des utilisateurs.
-// Il gère la connexion, la déconnexion, la vérification de l'état d'authentification,
-// la demande de réinitialisation de mot de passe et la réinitialisation effective du mot de passe.
+// Il gère la connexion, la déconnexion et la vérification de l'état d'authentification. Aucune
+// récupération de mot de passe par e-mail : un compte se gère hors du serveur, sur admin.db.
 // L'authentification tient dans un jeton JWT, le serveur n'en garde aucun état. Utilise bcrypt pour
-// le hachage des mots de passe, et Resend pour l'envoi d'e-mails. Interagit avec AdminDB.js pour
-// les opérations sur la base de données.
+// le hachage des mots de passe. Interagit avec AdminDB.js pour les opérations sur la base de
+// données.
 
 import express from "express"
 import bcrypt from "bcrypt"
@@ -165,81 +165,6 @@ router.get("/me", (req, res) => {
     } catch (e) {
         return res.status(401).json({ error: "Token invalide ou expiré" })
     }
-})
-
-import crypto from "crypto"
-import { Resend } from "resend"
-
-// Configuration Resend
-// La clé API doit être définie dans la variable d'environnement RESEND_API_KEY.
-// Exemple: export RESEND_API_KEY="votre_clé_api"
-// Ou via la commande de démarrage: RESEND_API_KEY="votre_clé_api" yarn server
-let resend = null;
-if (process.env.RESEND_API_KEY) {
-  resend = new Resend(process.env.RESEND_API_KEY);
-}
-
-/**
- * Route POST /api/auth/recover
- * Gère la demande de réinitialisation de mot de passe.
- * Génère un token de réinitialisation unique et l'associe à l'email de l'utilisateur dans la base de données.
- * Envoie un e-mail à l'utilisateur contenant un lien avec ce token pour réinitialiser son mot de passe.
- * @param {object} req.body - Doit contenir `email`.
- * @returns {object} JSON avec `success: true` ou `error`.
- */
-router.post("/recover", async (req, res) => {
-    const { email } = req.body
-    // Générer un token sécurisé
-    const token = crypto.randomBytes(32).toString("hex")
-    const expires = new Date(Date.now() + 60 * 60 * 1000).toISOString() // 1h
-    AdminDB.setResetToken(email, token, expires, async (err) => {
-        if (err) return res.status(500).json({ error: "Erreur lors de la génération du token" })
-
-        const resetUrl = `http://localhost:3000/reset-password?token=${token}` // Modifié pour pointer vers le client React
-        if (!resend) {
-            // Si Resend n'est pas configuré, retournez une erreur claire ou simulez le succès pour debug local
-            return res.status(501).json({ error: "Service d'envoi d'e-mail non configuré (RESEND_API_KEY manquant)" });
-        }
-        try {
-            await resend.emails.send({
-                from: "MyWebClient <no-reply@lakel.net>",
-                to: email,
-                subject: "Réinitialisation de votre mot de passe",
-                html: `<p>Pour réinitialiser votre mot de passe, cliquez sur ce lien : <a href="${resetUrl}">${resetUrl}</a> (valable 1h)</p>`
-            })
-            res.json({ success: true })
-        } catch (e) {
-            console.error("Erreur Resend:", e)
-            res.status(500).json({ error: "Erreur lors de l'envoi de l'email" })
-        }
-    })
-})
-
-/**
- * Route POST /api/auth/reset
- * Gère la soumission d'un nouveau mot de passe après qu'un utilisateur a cliqué sur le lien de réinitialisation.
- * Vérifie la validité du token, la complexité du nouveau mot de passe, puis met à jour le mot de passe
- * de l'utilisateur dans la base de données et invalide le token.
- * @param {object} req.body - Doit contenir `token` (le token de réinitialisation) et `newPassword`.
- * @returns {object} JSON avec `success: true` ou `error`.
- */
-router.post("/reset", async (req, res) => {
-    const { token, newPassword } = req.body
-    if (!token || !newPassword) return res.status(400).json({ error: "Token ou mot de passe manquant" })
-    // Politique de mot de passe : min 8, maj, min, chiffre, spécial
-    const regex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/
-    if (!regex.test(newPassword)) return res.status(400).json({ error: "Mot de passe trop faible" })
-    AdminDB.findUserByResetToken(token, async (err, user) => {
-        if (err || !user) return res.status(400).json({ error: "Token invalide ou expiré" })
-        const hash = await bcrypt.hash(newPassword, 10)
-        AdminDB.resetPassword(user.id, hash, (err2) => {
-            if (err2) {
-                console.error("Erreur AdminDB.resetPassword:", err2); // Ajout du log de l'erreur
-                return res.status(500).json({ error: "Erreur lors de la réinitialisation" });
-            }
-            res.json({ success: true })
-        })
-    })
 })
 
 export default router
