@@ -7,6 +7,7 @@
 
 import React, {useCallback, useContext, useEffect, useRef, useState} from "react"
 import {Context} from '../../app/Context'
+import {hasModifier} from '../../app/Util'
 import {Badge, Button, ButtonGroup, ButtonToolbar, Carousel, Col, Form, Row} from "react-bootstrap"
 import TaggedContent from "../TagExplorer/TaggedContent"
 import * as marked from 'marked'
@@ -105,13 +106,15 @@ function Expression(props) {
      * Flèche Gauche: Expression précédente (après confirmation).
      * Flèche Droite: Expression suivante (après confirmation).
      * E: Bascule le mode édition du contenu lisible.
-     * D: Supprime l'expression (après confirmation).
-     * R: "Readabilize" le contenu (probablement une conversion ou nettoyage).
-     * S: Sauvegarde le contenu lisible si modifié.
+     * D: Supprime l'expression (après confirmation), en mode édition.
+     * R: "Readabilize" le contenu (probablement une conversion ou nettoyage), en mode édition.
+     * S: Sauvegarde le contenu lisible, en mode édition et s'il est modifié.
+     * D, R et S suivent ainsi leurs boutons, désactivés hors de ces cas. Une touche accompagnée de
+     * Ctrl, Alt ou Meta est laissée au navigateur.
      * @param {KeyboardEvent} event - L'événement clavier.
      */
     const keyboardControl = useCallback(event => {
-        if (context.notFocused()) {
+        if (context.notFocused() && !hasModifier(event)) {
             switch (event.keyCode) {
                 case 27: // ESC Close expression
                     saveBeforeQuit()
@@ -129,13 +132,17 @@ function Expression(props) {
                     setEditMode(!editMode)
                     break
                 case 68: // D Delete expression
-                    deleteExpression()
+                    if (editMode) {
+                        deleteExpression()
+                    }
                     break
                 case 82: // R Readabilize content
-                    getReadable()
+                    if (editMode) {
+                        getReadable()
+                    }
                     break
                 case 83: // S Save expression
-                    if (contentChanged) {
+                    if (editMode && contentChanged) {
                         saveReadable()
                     }
                     break

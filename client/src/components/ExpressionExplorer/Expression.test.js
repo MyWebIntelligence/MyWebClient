@@ -145,11 +145,16 @@ test('e key toggles edit mode', () => {
     expect(readView(container)).not.toBeNull()
 })
 
-test('d key deletes outside edit mode (defect CLI-046)', async () => {
+test('d key requires edit mode', async () => {
     const {container, context} = render()
 
-    // The Delete button is disabled outside edit mode; the key is not
+    // Outside edit mode the key does nothing, as the Delete button is disabled
     expect(button(container, 'Delete').disabled).toBe(true)
+    press(KEY.d)
+    expect(window.confirm).not.toHaveBeenCalled()
+    expect(context().deleteExpression).not.toHaveBeenCalled()
+
+    fireEvent.click(button(container, 'Edit'))
     press(KEY.d)
 
     expect(window.confirm).toHaveBeenCalledWith('Are you sure to delete expression?')
@@ -251,27 +256,77 @@ test('failed deletions are logged then the views reload', async () => {
     }).toEqual({land: [[1]], list: [[1]], expression: [[7]]})
 })
 
-test('r key extracts outside edit mode (defect CLI-046)', () => {
+test('r key requires edit mode', () => {
     const {container, context} = render()
 
+    // Outside edit mode the key does nothing, as the Readabilize button is disabled
     expect(button(container, 'Readabilize').disabled).toBe(true)
+    press(KEY.r)
+    expect(context().getReadable).not.toHaveBeenCalled()
+
+    fireEvent.click(button(container, 'Edit'))
     press(KEY.r)
 
     expect(context().getReadable.mock.calls).toEqual([[7]])
 })
 
-test('s key saves outside edit mode (defect CLI-046)', () => {
+test('s key requires edit mode', () => {
+    const {container, context} = render()
+    fireEvent.click(button(container, 'Edit'))
+    // In edit mode with nothing changed, the Save button is disabled: the key does nothing
+    press(KEY.s)
+    edit(container, 'edited text')
+    // Back to read mode: the Save button is disabled again, and so is the key
+    press(KEY.e)
+    expect(button(container, 'Save').disabled).toBe(true)
+    press(KEY.s)
+    expect(context().saveReadable).not.toHaveBeenCalled()
+
+    // In edit mode, with a change: the text of the editor is saved
+    press(KEY.e)
+    press(KEY.s)
+
+    expect(context().saveReadable.mock.calls).toEqual([[7, 'edited text']])
+})
+
+test('shortcuts ignore modifier keys', () => {
     const {container, context} = render()
     fireEvent.click(button(container, 'Edit'))
     edit(container, 'edited text')
-    // Back to read mode: the Save button is disabled, the key is not
-    press(KEY.e)
-    expect(button(container, 'Save').disabled).toBe(true)
+    const pressWith = (keyCode, modifier) => fireEvent.keyDown(document, {keyCode: keyCode, [modifier]: true})
 
-    press(KEY.s)
+    // Cmd+R, Ctrl+S, Alt+Left and the like belong to the browser or the system, not to the view
+    pressWith(KEY.r, 'metaKey')
+    pressWith(KEY.s, 'ctrlKey')
+    pressWith(KEY.d, 'altKey')
+    pressWith(KEY.e, 'metaKey')
+    pressWith(KEY.left, 'altKey')
+    pressWith(KEY.right, 'ctrlKey')
+    pressWith(KEY.escape, 'metaKey')
 
-    // In read mode the text is a div: its value, the text sent, is undefined
-    expect(context().saveReadable.mock.calls).toEqual([[7, undefined]])
+    expect({
+        readable: context().getReadable.mock.calls,
+        saved: context().saveReadable.mock.calls,
+        deleted: context().deleteExpression.mock.calls,
+        prev: context().getPrevExpression.mock.calls,
+        next: context().getNextExpression.mock.calls,
+        closed: context().getExpression.mock.calls,
+    }).toEqual({readable: [], saved: [], deleted: [], prev: [], next: [], closed: []})
+    expect(window.confirm).not.toHaveBeenCalled()
+    // Still in edit mode, the change kept
+    expect(textarea(container).value).toBe('edited text')
+})
+
+test('shortcuts still act with Shift', () => {
+    const {container, context} = render()
+    const pressWithShift = keyCode => fireEvent.keyDown(document, {keyCode: keyCode, shiftKey: true})
+
+    // Shift is not a modifier: with it, E and R act as they do without it
+    pressWithShift(KEY.e)
+    expect(textarea(container)).not.toBeNull()
+    pressWithShift(KEY.r)
+
+    expect(context().getReadable.mock.calls).toEqual([[7]])
 })
 
 test('readabilize flags change without waiting (defect CLI-045)', () => {

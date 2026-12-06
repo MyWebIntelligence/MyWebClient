@@ -7,6 +7,7 @@
 
 import React, {useCallback, useContext, useEffect, useState} from 'react'
 import {Context} from '../../app/Context'
+import {hasModifier} from '../../app/Util'
 import {Row, Col, Badge, Button, Table} from 'react-bootstrap'
 import './ExpressionExplorer.css'
 import Expression from './Expression'
@@ -76,12 +77,13 @@ function ExpressionExplorer() {
      * Flèche Droite: Page suivante.
      * D: Supprime les expressions sélectionnées (après confirmation).
      * S'applique uniquement si aucun champ n'a le focus et si aucune vue de détail (expression/domaine) n'est ouverte.
+     * Une touche accompagnée de Ctrl, Alt ou Meta est laissée au navigateur.
      * @param {KeyboardEvent} event - L'événement clavier.
      */
     const keyboardControl = useCallback(event => {
         const unloadedExpression = context.currentExpression === null
         const unloadedDomain = context.currentDomain === null
-        if (context.notFocused() && unloadedExpression && unloadedDomain) {
+        if (context.notFocused() && !hasModifier(event) && unloadedExpression && unloadedDomain) {
             switch (event.keyCode) {
                 case 37: setPrevPage()
                     break

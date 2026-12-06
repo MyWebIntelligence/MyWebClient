@@ -20,3 +20,11 @@ export const createDelay = () => {
         }, time, arg)
     }
 }
+
+/**
+ * Dit si un événement clavier porte Ctrl, Alt ou Meta (Cmd) : la touche est alors un raccourci du
+ * navigateur ou du système, que les raccourcis de l'interface laissent passer.
+ * @param {KeyboardEvent} event - L'événement clavier.
+ * @returns {boolean} Vrai si l'une de ces touches est enfoncée.
+ */
+export const hasModifier = event => Boolean(event.ctrlKey || event.altKey || event.metaKey)

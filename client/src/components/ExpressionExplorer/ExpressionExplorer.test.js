@@ -169,17 +169,18 @@ test('d key drops only with a selection', async () => {
     await flushPromises()
 })
 
-test('shortcuts fire with modifier keys (defect CLI-046)', async () => {
+test('shortcuts ignore modifier keys', async () => {
     const {container, context} = renderWithContext(<ExpressionExplorer/>, LISTED)
 
-    // Cmd+Right, Ctrl+Left: browser shortcuts, taken by the list as well
+    // Cmd+Right, Ctrl+Left, Alt+D: browser shortcuts, which the list leaves alone
     press(KEY.right, {metaKey: true})
     press(KEY.left, {ctrlKey: true})
     selectRow(container, 7)
     press(KEY.d, {altKey: true})
 
-    expect(context().setCurrentPage.mock.calls).toEqual([[3], [1]])
-    expect(context().deleteExpression.mock.calls).toEqual([[[7]]])
+    expect(context().setCurrentPage).not.toHaveBeenCalled()
+    expect(window.confirm).not.toHaveBeenCalled()
+    expect(context().deleteExpression).not.toHaveBeenCalled()
     await flushPromises()
 })
 
