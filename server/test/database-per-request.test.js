@@ -118,7 +118,7 @@ test("GET /api/lands reads names with reserved characters and a percent sign, en
 })
 
 // Statements of the server, to tell its calls apart in a spy.
-const LANDS = "SELECT id, name FROM land"
+const LANDS = "SELECT id, name FROM land ORDER BY id"
 const CURRENT_TAGS = "SELECT id FROM tag WHERE land_id = ?"
 const isTagUpdate = (sql) => String(sql).startsWith("UPDATE tag SET name")
 

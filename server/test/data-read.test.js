@@ -26,9 +26,6 @@ const get = async (route) => {
 const ok = (body) => ({ status: 200, body })
 const badRequest = (error) => ({ status: 400, body: { error } })
 
-// The lists of lands and of tagged contents come from queries without ORDER BY: they are compared by id.
-const byId = ({ status, body }) => ({ status, body: [...body].sort((a, b) => a.id - b.id) })
-
 const ids = async (route) => {
     const { status, body } = await get(route)
     assert.equal(status, 200)
@@ -59,8 +56,23 @@ const excerpts = {
     3: { id: 3, tag_id: 2, expression_id: 2, text: "third excerpt", from_char: 20, to_char: 33 }
 }
 
-test("GET /api/lands lists the id and name of every land", async () => {
-    assert.deepEqual(byId(await get("/api/lands")), ok([{ id: 1, name: "alpha" }, { id: 2, name: "beta" }]))
+test("GET /api/lands lists the id and name of every land in the order of the ids", async (t) => {
+    const db = await openDb(engineDb)
+    t.after(async () => {
+        await db.run("DELETE FROM land WHERE id = 3")
+        await db.close()
+    })
+    // A third land whose name sorts first: the unique index on the name covers the query, and a
+    // scan of that index would list it first.
+    await db.run(
+        "INSERT INTO land (id, name, description, lang, fullhtml, created_at)"
+            + " VALUES (3, 'aardvark', 'Third test land', 'en', 0, '2026-01-07 09:00:00')"
+    )
+
+    assert.deepEqual(
+        await get("/api/lands"),
+        ok([{ id: 1, name: "alpha" }, { id: 2, name: "beta" }, { id: 3, name: "aardvark" }])
+    )
 })
 
 test("GET /api/land counts the expressions that pass the relevance and depth filters", async () => {
@@ -115,6 +127,39 @@ test("GET /api/expressions answers 400 without landId", async () => {
     assert.deepEqual(await get("/api/expressions"), badRequest("Missing required parameter: landId"))
 })
 
+test("GET /api/expressions keeps the expressions at or above minRelevance", async () => {
+    // Relevances 3, 5 and 1 for expressions 1, 2 and 3.
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortOrder=1&minRelevance=2"), [1, 2])
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortOrder=1&minRelevance=5"), [2])
+})
+
+test("GET /api/expressions keeps the expressions at or below maxDepth", async () => {
+    // Depths 0, 2 and 1 for expressions 1, 2 and 3; expression 5, also of status 200, is at depth 4.
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortOrder=1&maxDepth=1"), [1, 3])
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortOrder=1&maxDepth=4"), [1, 2, 3, 5])
+})
+
+test("GET /api/expressions breaks ties by descending id in a descending sort", async () => {
+    // Expressions 1 and 3 share the domain site-b, which sorts after site-a.
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=d.name&sortOrder=0"), [3, 1, 2])
+})
+
+test("GET /api/expressions counts every tagged content of an expression in tagCount", async (t) => {
+    const db = await openDb(engineDb)
+    t.after(async () => {
+        await db.run("DELETE FROM taggedcontent WHERE id = 4")
+        await db.close()
+    })
+    // A second excerpt of tag 2 on expression 2: two tagged contents of a single tag.
+    await db.run(
+        "INSERT INTO taggedcontent (id, tag_id, expression_id, text, from_char, to_char) VALUES (4, 2, 2, 'page', 8, 12)"
+    )
+
+    const { status, body } = await get("/api/expressions?landId=1&sortOrder=1")
+    assert.equal(status, 200)
+    assert.deepEqual(body.map(row => [row.id, row.tagCount]), [[1, 2], [2, 2], [3, 0]])
+})
+
 test("GET /api/domain answers the domain with the count of its expressions", async () => {
     // The count has no filter: it includes the 404, the expression deeper than 3 and those of land 2.
     assert.deepEqual(await get("/api/domain?id=1"), ok({
@@ -125,6 +170,14 @@ test("GET /api/domain answers the domain with the count of its expressions", asy
         id: 2, name: "site-a.example.invalid", title: "Site A", description: "Second test domain",
         keywords: "second, domain", expressionCount: 3
     }))
+})
+
+test("GET /api/domain answers null for an unknown id", async () => {
+    assert.deepEqual(await get("/api/domain?id=99"), ok(null))
+})
+
+test("GET /api/expression answers null for an unknown id", async () => {
+    assert.deepEqual(await get("/api/expression?id=99"), ok(null))
 })
 
 test("GET /api/expression joins the image URLs with commas (defect CLI-038)", async () => {
@@ -162,6 +215,19 @@ test("GET /api/next answers the next neighbour in the sorted list", async () => 
     assert.deepEqual(await get("/api/next?landId=1&id=2&sortOrder=1"), ok(3))
     assert.deepEqual(await get("/api/next?landId=1&id=2"), ok(1))
     assert.deepEqual(await get("/api/next?landId=1&id=2&sortColumn=e.title&sortOrder=1"), ok(3))
+})
+
+test("GET /api/prev and /api/next follow the relevance and depth filters", async () => {
+    // In the order of the ids: 1 and 2 pass minRelevance=2, 1 and 3 pass maxDepth=1.
+    assert.deepEqual(await get("/api/next?landId=1&id=2&sortOrder=1&minRelevance=2"), ok(null))
+    assert.deepEqual(await get("/api/next?landId=1&id=1&sortOrder=1&maxDepth=1"), ok(3))
+    assert.deepEqual(await get("/api/prev?landId=1&id=3&sortOrder=1&maxDepth=1"), ok(1))
+})
+
+test("GET /api/prev and /api/next break ties by descending id in a descending sort", async () => {
+    // Descending order of the domain name: 3 and 1 on site-b, then 2 on site-a.
+    assert.deepEqual(await get("/api/next?landId=1&id=3&sortColumn=d.name&sortOrder=0"), ok(1))
+    assert.deepEqual(await get("/api/prev?landId=1&id=2&sortColumn=d.name&sortOrder=0"), ok(1))
 })
 
 test("GET /api/next answers 400 without landId", async () => {
@@ -246,14 +312,27 @@ test("GET /api/tags answers 400 without landId", async () => {
     assert.deepEqual(await get("/api/tags"), badRequest("Missing required parameter: landId"))
 })
 
-test("GET /api/taggedContent lists the tagged contents of an expression", async () => {
-    assert.deepEqual(byId(await get("/api/taggedContent?expressionId=1")), ok([excerpts[1], excerpts[2]]))
+test("GET /api/taggedContent lists the tagged contents of an expression in the order of the ids", async () => {
+    assert.deepEqual(await get("/api/taggedContent?expressionId=1"), ok([excerpts[1], excerpts[2]]))
     assert.deepEqual(await get("/api/taggedContent?expressionId=3"), ok([]))
 })
 
-test("GET /api/taggedContent filters the tagged contents of a land by tag", async () => {
-    assert.deepEqual(byId(await get("/api/taggedContent?landId=1")), ok([excerpts[1], excerpts[2], excerpts[3]]))
-    assert.deepEqual(byId(await get("/api/taggedContent?landId=1&tagId=2")), ok([excerpts[1], excerpts[3]]))
+test("GET /api/taggedContent filters the tagged contents of a land by tag in the order of the ids", async (t) => {
+    const db = await openDb(engineDb)
+    t.after(async () => {
+        await db.run("DELETE FROM taggedcontent WHERE id = 4")
+        await db.close()
+    })
+    // A fourth excerpt, on expression 1. The query reads the expressions of the land first, then the
+    // tagged contents of each: in that order, the excerpts of expression 1 would all come first.
+    await db.run(
+        "INSERT INTO taggedcontent (id, tag_id, expression_id, text, from_char, to_char) VALUES (4, 3, 1, 'excerpt', 10, 17)"
+    )
+    const fourth = { id: 4, tag_id: 3, expression_id: 1, text: "excerpt", from_char: 10, to_char: 17 }
+
+    assert.deepEqual(await get("/api/taggedContent?landId=1"), ok([excerpts[1], excerpts[2], excerpts[3], fourth]))
+    assert.deepEqual(await get("/api/taggedContent?landId=1&tagId=2"), ok([excerpts[1], excerpts[3]]))
+    assert.deepEqual(await get("/api/taggedContent?landId=1&tagId=3"), ok([excerpts[2], fourth]))
     assert.deepEqual(await get("/api/taggedContent?landId=1&tagId=4"), ok([]))
     assert.deepEqual(await get("/api/taggedContent?landId=2"), ok([]))
 })

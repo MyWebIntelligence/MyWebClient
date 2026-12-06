@@ -175,13 +175,14 @@ const DataQueries = {
 
     /**
      * API Route: /api/lands
-     * Récupère la liste de tous les "lands" (id et nom).
+     * Récupère la liste de tous les "lands" (id et nom), dans l'ordre des identifiants.
      * @param {object} req - L'objet requête Express.
      * @param {object} res - L'objet réponse Express. Retourne un tableau d'objets land [{id, name}].
      */
     getLands: (req, res) => dbCheck(res, () => {
         const db = req.db
-        const sql = `SELECT id, name FROM land`;
+        // Sans ORDER BY, l'ordre serait celui du plan de requête : l'index unique sur le nom
+        const sql = `SELECT id, name FROM land ORDER BY id`;
         db.all(sql, (err, rows) => {
             if (err) {
                 console.error("Error in getLands query:", err.message);
@@ -734,6 +735,9 @@ const DataQueries = {
             sql += ` AND t.id = ?`;
             params.push(tagId);
         }
+
+        // Dans l'ordre des identifiants : sans ORDER BY, l'ordre serait celui du plan de requête
+        sql += ` ORDER BY tc.id`;
 
         db.all(sql, params, (err, rows) => {
             if (err) {

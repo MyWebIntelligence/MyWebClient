@@ -96,7 +96,7 @@ test("a statement that throws answers a request id and not its message", async (
     // Only the statements of the two routes throw: the server runs others on the same prototype.
     const { all, run } = sqlite.Database.prototype
     t.mock.method(sqlite.Database.prototype, "all", function (sql, ...rest) {
-        if (sql === "SELECT id, name FROM land") throw new Error(failure)
+        if (sql === "SELECT id, name FROM land ORDER BY id") throw new Error(failure)
         return all.call(this, sql, ...rest)
     })
     t.mock.method(sqlite.Database.prototype, "run", function (sql, ...rest) {
