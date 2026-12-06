@@ -59,7 +59,7 @@ test('applies depth after 400 ms', () => {
     expect(settle(context())).toEqual({calls: 0, timers: 0})
 })
 
-test('second slider cancels first within 400 ms (defect CLI-048)', () => {
+test('second slider does not cancel first', () => {
     const {container, context} = renderWithContext(<LandFilters/>, BOUNDS)
 
     move(sliders(container)[0], '5')
@@ -67,11 +67,11 @@ test('second slider cancels first within 400 ms (defect CLI-048)', () => {
     move(sliders(container)[1], '1')
     advance(400)
 
-    // Both sliders share one timer: the relevance change is lost
+    // Each slider has its own timer: both changes reach the context
     expect({
         relevance: context().setCurrentRelevance.mock.calls,
         depth: context().setCurrentDepth.mock.calls,
-    }).toEqual({relevance: [], depth: [[1]]})
+    }).toEqual({relevance: [[5]], depth: [[1]]})
     expect(settle(context())).toEqual({calls: 0, timers: 0})
 })
 

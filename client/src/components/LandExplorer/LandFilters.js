@@ -10,7 +10,12 @@ import './LandFilters.css';
 import Form from 'react-bootstrap/Form';
 import FilterSlider from './FilterSlider';
 import {Context} from '../../app/Context';
-import {delay} from '../../app/Util';
+import {createDelay} from '../../app/Util';
+
+// Une temporisation par curseur : un changement de profondeur n'annule pas un changement de
+// pertinence encore en attente, et inversement.
+const delayRelevance = createDelay();
+const delayDepth = createDelay();
 
 /**
  * Composant LandFilters.
@@ -29,7 +34,7 @@ function LandFilters() {
      * @param {string|number} value - La nouvelle valeur de pertinence (provenant du slider).
      */
     const onChangeRelevance = (value) => {
-        delay(400, context.setCurrentRelevance, parseInt(value));
+        delayRelevance(400, context.setCurrentRelevance, parseInt(value));
     };
 
     /**
@@ -39,7 +44,7 @@ function LandFilters() {
      * @param {string|number} value - La nouvelle valeur de profondeur (provenant du slider).
      */
     const onChangeDepth = (value) => {
-        delay(400, context.setCurrentDepth, parseInt(value));
+        delayDepth(400, context.setCurrentDepth, parseInt(value));
     };
 
     return (

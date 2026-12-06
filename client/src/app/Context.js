@@ -7,7 +7,7 @@
 import React, {Component} from 'react'
 import http, {setDatabase} from './http'
 import qs from 'qs'
-import {delay} from "./Util"
+import {createDelay} from "./Util"
 
 export const DEFAULT_RELEVANCE = 0
 export const DEFAULT_DEPTH = 2
@@ -62,6 +62,9 @@ export class ConfigContext extends Component {
 
     // Retourne un timestamp basé sur window.performance.now().
     ts = _ => Math.round(window.performance.now())
+
+    // Temporisation du chargement de la page courante, distincte de celles des curseurs de filtre
+    delayPage = createDelay()
 
     /**
      * Configure la base de données à utiliser.
@@ -356,7 +359,7 @@ export class ConfigContext extends Component {
             isLoadingExpressions: true,
             currentPage: value
         }, () => {
-            delay(400, this.getExpressions, this.state.currentLand.id)
+            this.delayPage(400, this.getExpressions, this.state.currentLand.id)
         })
     }
 
