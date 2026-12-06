@@ -370,13 +370,50 @@ test("POST /api/db/upload answers 401 without a token", async () => {
     assert.deepEqual(stored(), before)
 })
 
+// Sends one upload on a connection of its own. Resolves with its answer once the answer has ended
+// and the whole body has been written, or the connection has closed: by then the server holds all
+// of the form it will ever get. An error once the answer has come is the server leaving early.
+const sendWholeUpload = (name, bytes, headers) => new Promise((resolve, reject) => {
+    const { type, body } = multipart([{ disposition: `filename="${name}"`, bytes }])
+    const agent = new http.Agent({ keepAlive: true })
+    const request = http.request(`${app.url}/api/db/upload`, {
+        method: "POST",
+        agent,
+        headers: { ...headers, "Content-Type": type, "Content-Length": body.length }
+    })
+    let answered
+    let sent = false
+    const settle = () => {
+        if (!answered || !sent) return
+        agent.destroy()
+        resolve(answered)
+    }
+    request.on("finish", () => { sent = true; settle() })
+    request.on("close", () => { sent = true; settle() })
+    request.on("error", (err) => { if (!answered) reject(err) })
+    request.on("response", (response) => {
+        const chunks = []
+        response.on("data", chunk => chunks.push(chunk))
+        response.on("end", () => {
+            answered = { status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }
+            settle()
+        })
+    })
+    request.end(body)
+})
+
 test("POST /api/db/upload answers 403 for a user token and writes no file", async () => {
     const before = stored()
+    const bytes = await databaseBytes()
 
-    const response = await upload("user-token.db", await databaseBytes(), await authed(app, "user"))
+    const refused = await sendWholeUpload("user-token.db", bytes, await authed(app, "user"))
+    assert.deepEqual(refused, roleRefused)
 
-    assert.deepEqual(await answer(response), roleRefused)
-    assert.deepEqual(stored(), before)
+    // An upload of the admin role, sent once the server holds the whole refused form: once it is
+    // answered, the directory shows whatever the refused upload could have left.
+    const barrier = await upload("after-refusal.db", bytes)
+    assert.equal(barrier.status, 200)
+    assert.deepEqual(stored(), [...before, "after-refusal.db"].sort())
 })
 
 test("POST /api/db/upload answers 400 without a file", async () => {
@@ -483,6 +520,19 @@ test("POST /api/db/upload answers 400 for another extension", async () => {
     const before = stored()
 
     const response = await upload("renamed.txt", await databaseBytes())
+
+    assert.deepEqual(await answer(response), {
+        status: 400,
+        body: { error: "Seuls les fichiers .db et .sqlite sont autorisés" }
+    })
+    assert.deepEqual(stored(), before)
+})
+
+test("POST /api/db/upload answers 400 for a .sqlite3 file, which the connection refuses too", async () => {
+    // One list of extensions for the upload and the connection: a database sent always connects.
+    const before = stored()
+
+    const response = await upload("engine.sqlite3", await databaseBytes())
 
     assert.deepEqual(await answer(response), {
         status: 400,
@@ -1021,7 +1071,7 @@ test("GET /api/db/download serves a write the server has just committed to a dat
     assert.deepEqual(await setup.all("PRAGMA journal_mode = WAL"), [{ journal_mode: "wal" }])
     await setup.close()
     const connected = await app.request("/api/connect", { method: "POST", json: { db: file }, headers: bearer() })
-    assert.equal(await connected.json(), true)
+    assert.deepEqual(await connected.json(), { database: "live.db" })
     const marker = "annotation saved through the server, a moment before the download"
     const saved = await app.request("/api/readable", {
         method: "POST",

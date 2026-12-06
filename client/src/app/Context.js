@@ -5,7 +5,7 @@
 // Toutes les opérations de récupération et de modification de données transitent par ce contexte.
 
 import React, {Component} from 'react'
-import http from './http'
+import http, {setDatabase} from './http'
 import qs from 'qs'
 import {delay} from "./Util"
 
@@ -55,6 +55,9 @@ export class ConfigContext extends Component {
             currentTagFilter: null
         }
         this.state = this.initialState
+        // Numéro de la dernière demande de connexion (setDb) : la réponse d'une demande plus
+        // ancienne, arrivée après celle d'une plus récente, ne change plus rien
+        this.connectRequest = 0
     }
 
     // Retourne un timestamp basé sur window.performance.now().
@@ -64,18 +67,38 @@ export class ConfigContext extends Component {
      * Configure la base de données à utiliser.
      * Stocke le chemin de la base de données dans localStorage et tente de se connecter via l'API.
      * Met à jour l'état de connexion et charge les "lands" initiales si la connexion réussit.
-     * @param {string} dbPath - Le chemin vers le fichier de la base de données SQLite.
+     * Une fois la connexion acceptée, chaque requête désigne la base par le nom de fichier que le
+     * serveur a résolu et rendu (`{ database }`), posé en en-tête X-MWI-Database par http.js ;
+     * une connexion refusée ou une déconnexion retire cette désignation. Seule la dernière
+     * demande compte : la suite d'une connexion
+     * (en-tête, état, chargement des lands) ne s'applique que si aucune autre n'a été demandée
+     * depuis.
+     * @param {string} dbPath - Nom du fichier de la base, ou son chemin absolu sous DATA_ROOT.
      */
     setDb = dbPath => {
+        const request = ++this.connectRequest
+        const latest = () => request === this.connectRequest
         let state = this.initialState
         state.connecting = true
         this.setState(state)
+        setDatabase(null)
 
         if (dbPath) {
             localStorage.setItem('dbFile', dbPath.toString())
-            http.get('/api/connect?db=' + encodeURI(dbPath)).then(res => {
-                if (res.data === true) {
+            http.post('/api/connect', {db: dbPath.toString()}).then(res => {
+                if (!latest()) {
+                    return
+                }
+                // Le nom vient du serveur, qui a résolu la désignation : une saisie terminée par
+                // « / » ou « /. » désigne ainsi la même base que son nom seul
+                const database = res.data && res.data.database
+                const connected = typeof database === 'string' && database !== ''
+                if (connected) {
+                    setDatabase(database)
                     http.get(`/api/lands`).then(res => {
+                        if (!latest()) {
+                            return
+                        }
                         this.setState({
                             connecting: false,
                             lands: res.data,
@@ -97,7 +120,17 @@ export class ConfigContext extends Component {
                 }
 
                 this.setState({
-                    isConnected: res.data,
+                    isConnected: connected,
+                })
+            }, _ => {
+                if (!latest()) {
+                    return
+                }
+                // Connexion refusée par le serveur (base hors DATA_ROOT, absente, illisible, occupée)
+                this.setState({
+                    isConnected: false,
+                    connecting: false,
+                    connectionError: true,
                 })
             })
         } else {
@@ -235,12 +268,13 @@ export class ConfigContext extends Component {
     /**
      * Supprime une expression par son ID.
      * Met à jour l'état pour indiquer le chargement pendant la suppression.
-     * @param {number} id - L'ID de l'expression à supprimer.
+     * En POST, identifiants dans le corps : une URL lue en base ne peut pas déclencher la suppression.
+     * @param {number|number[]} id - L'ID de l'expression à supprimer, ou la liste des IDs.
      */
     deleteExpression = id => {
         this.setState({isLoadingExpressions: true})
         const ids = {id: id}
-        http.get(`/api/deleteExpression?${qs.stringify(ids, {encode: false, arrayFormat: 'brackets'})}`).then(_ => {
+        http.post(`/api/deleteExpression`, ids).then(_ => {
             console.log(`Loaded expression #${id}`)
         })
     }
@@ -518,11 +552,12 @@ export class ConfigContext extends Component {
     /**
      * Supprime une instance de contenu taggé.
      * Peut recharger soit tout le contenu taggé du "land", soit seulement celui de l'expression courante.
+     * En POST, identifiant dans le corps.
      * @param {number} taggedContentId - L'ID du contenu taggé à supprimer.
      * @param {boolean} [reloadAll=false] - Si vrai, recharge tout le contenu taggé du "land".
      */
     deleteTaggedContent = (taggedContentId, reloadAll = false) => {
-        http.get(`/api/deleteTaggedContent?id=${taggedContentId}`).then(_ => {
+        http.post(`/api/deleteTaggedContent`, {id: taggedContentId}).then(_ => {
             if (reloadAll === true) {
                 this.getAllTaggedContent({landId: this.state.currentLand.id})
             } else {

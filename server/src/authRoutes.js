@@ -10,13 +10,15 @@ import bcrypt from "bcrypt"
 import jwt from "jsonwebtoken"
 import AdminDB from "./AdminDB.js"
 
-// Secret de signature des JWT, obligatoire et sans valeur de repli : 32 caractères au moins.
+// Secret de signature des JWT, obligatoire et sans valeur de repli : 32 caractères au moins,
+// comptés en points de code comme le fait l'API (len() de Python), un caractère hors du plan de
+// base comptant pour un ; une valeur faite de blancs seulement est refusée.
 // Le contrôle précède l'ouverture de admin.db, pour qu'un serveur qui refuse de démarrer ne crée
 // aucun fichier. L'erreur levée à l'import arrête le processus en code 1 ; son message nomme la
-// variable, jamais sa valeur.
+// variable et la règle, jamais sa valeur.
 const JWT_SECRET = process.env.JWT_SECRET
-if (typeof JWT_SECRET !== "string" || JWT_SECRET.length < 32) {
-    throw new Error("JWT_SECRET doit être défini et compter au moins 32 caractères")
+if (typeof JWT_SECRET !== "string" || [...JWT_SECRET].length < 32 || JWT_SECRET.trim() === "") {
+    throw new Error("JWT_SECRET doit être défini, compter au moins 32 caractères (points de code) et ne pas être fait que de blancs")
 }
 const JWT_ALGORITHM = "HS256" // Seul algorithme admis, à la signature comme à la vérification
 const JWT_EXPIRES_IN = "7d" // Durée de validité du token

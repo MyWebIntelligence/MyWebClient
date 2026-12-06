@@ -6,6 +6,7 @@
 // The helpers never print a request line: the standard output of a test ends up in the TAP report.
 
 import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
 import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
@@ -106,19 +107,22 @@ export const createEngineDb = async (directory = tempRoot()) => {
  * is connected. Call stop() in an after hook, or the test process does not end.
  * @param {object} [options]
  * @param {string} [options.adminDbPath] - Accounts database, under os.tmpdir(); a temporary one by default.
- * @returns {Promise<object>} url, root (temporary directory), adminDbPath, dataRoot, jwtSecret,
- * request(route, options) and stop(). request() is fetch() on the application, bounded to 5 s;
- * the `json` option sends a JSON body, and a `signal` option replaces the bound.
+ * @param {boolean} [options.relativeDataRoot] - DATA_ROOT set to the relative path "data", read
+ * from the working directory of the server; an absolute path by default.
+ * @returns {Promise<object>} url, root (temporary directory), adminDbPath, dataRoot (absolute in
+ * either case), jwtSecret, request(route, options) and stop(). request() is fetch() on the
+ * application, bounded to 5 s; the `json` option sends a JSON body, and a `signal` option
+ * replaces the bound.
  */
-export const startApp = async ({ adminDbPath = path.join(tempRoot(), "admin.db") } = {}) => {
+export const startApp = async ({ adminDbPath = path.join(tempRoot(), "admin.db"), relativeDataRoot = false } = {}) => {
     assertUnderTmpdir(adminDbPath, "ADMIN_DB_PATH")
     if (started) throw new Error("startApp() runs once per test file")
     started = true
 
-    const dataRoot = path.join(tempRoot(), "data")
-    fs.mkdirSync(dataRoot)
+    const dataRoot = path.join(tempRoot(), relativeDataRoot ? path.join("cwd", "data") : "data")
+    fs.mkdirSync(dataRoot, { recursive: true })
     process.env.ADMIN_DB_PATH = adminDbPath
-    process.env.DATA_ROOT = dataRoot
+    process.env.DATA_ROOT = relativeDataRoot ? "data" : dataRoot
     process.env.JWT_SECRET = jwtSecret
     delete process.env.RESEND_API_KEY // no real e-mail leaves the suite
     delete process.env.NODE_ENV // static files always come from client/public
@@ -128,7 +132,7 @@ export const startApp = async ({ adminDbPath = path.join(tempRoot(), "admin.db")
     // directory of its own: not in the directory the suite was launched from, and not at
     // adminDbPath either, so that the tests reading the accounts database still fail.
     const workingDirectory = path.join(tempRoot(), "cwd")
-    fs.mkdirSync(workingDirectory)
+    fs.mkdirSync(workingDirectory, { recursive: true })
     process.chdir(workingDirectory)
 
     const { default: app } = await import("../src/app.js")
@@ -155,9 +159,24 @@ export const startApp = async ({ adminDbPath = path.join(tempRoot(), "admin.db")
         return fetch(url + route, init)
     }
 
+    // Closes the server, then the handles of the engine databases, as start.js does on a signal.
+    // closeAll() waits for the requests that still hold a handle, without bound: the wait is
+    // bounded here, so that a handle never given back, or a close that never ends, fails the after
+    // hook instead of hanging the suite.
     const stop = () => new Promise((resolve) => {
         server.close(() => resolve())
         server.closeAllConnections()
+    }).then(async () => {
+        const { closeAll } = await import("../src/databases.js")
+        let timer
+        const late = new Promise((resolve, reject) => {
+            timer = setTimeout(() => reject(new Error("closeAll() did not resolve within 5000 ms: a request still holds an engine database, or a close never ended")), 5000)
+        })
+        try {
+            await Promise.race([closeAll(), late])
+        } finally {
+            clearTimeout(timer)
+        }
     })
 
     return { url, root: tempRoot(), adminDbPath, dataRoot, jwtSecret, request, stop }
@@ -235,10 +254,38 @@ export const connectFreshDb = async (app) => {
         json: { db: path.basename(file) },
         headers: await authed(app)
     })
-    assert.equal(await response.json(), true, "the server did not connect to the fresh database")
+    assert.deepEqual(await response.json(), { database: path.basename(file) }, "the server did not connect to the fresh database")
     selected = path.basename(file)
     return file
 }
+
+/**
+ * Holds the lock of a database in a process of its own (fixtures/hold-write-lock.js), as another
+ * writer would: the engine, a job of the API. The process is killed after the test.
+ * @param {object} t - The context of the test.
+ * @param {string} file - Path of the database.
+ * @param {string} [mode] - "exclusive" for a lock that keeps readers out too (rollback journal
+ * mode); the write lock of BEGIN IMMEDIATE by default.
+ * @returns {Promise<Function>} Resolves once the lock is held, with a function that releases it
+ * and resolves with the exit code of the process.
+ */
+export const holdLock = (t, file, mode) => new Promise((resolve, reject) => {
+    const holder = spawn(process.execPath, [path.join(fixtures, "hold-write-lock.js"), file, ...(mode ? [mode] : [])], { stdio: ["pipe", "pipe", "inherit"] })
+    t.after(() => holder.kill())
+    const exited = new Promise((done) => holder.once("exit", done))
+    exited.then((code) => reject(new Error(`the lock holder ended before it held the lock, code ${code}`)))
+    let out = ""
+    holder.stdout.setEncoding("utf8")
+    holder.stdout.on("data", (chunk) => {
+        out += chunk
+        if (out.includes("locked\n")) {
+            resolve(() => {
+                holder.stdin.end()
+                return exited
+            })
+        }
+    })
+})
 
 /**
  * Calls `check` until it stops throwing, for a write the server does after it has answered.

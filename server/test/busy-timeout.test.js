@@ -7,10 +7,11 @@
 import test, { after, before } from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
+import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { authed, createEngineDb, openDb, startApp } from "./helpers.js"
-import { openDatabase } from "../src/databases.js"
+import { closeAll, openDatabase } from "../src/databases.js"
 
 const holdWriteLock = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "hold-write-lock.js")
 const excerpt = { tagId: 4, expressionId: 2, text: "Another page", start: 0, end: 12 }
@@ -36,8 +37,9 @@ const openedWith = async (delay) => {
 
 // Starts a process that holds the write lock of the database. Resolves, once the lock is held,
 // with a function that releases it and resolves when the process has ended.
-const holdLock = (t, file) => new Promise((resolve, reject) => {
-    const holder = spawn(process.execPath, [holdWriteLock, file], { stdio: ["pipe", "pipe", "inherit"] })
+// `mode` is "exclusive" for a lock that keeps readers out too.
+const holdLock = (t, file, mode) => new Promise((resolve, reject) => {
+    const holder = spawn(process.execPath, [holdWriteLock, file, ...(mode ? [mode] : [])], { stdio: ["pipe", "pipe", "inherit"] })
     t.after(() => holder.kill())
     const exited = new Promise((done) => holder.once("exit", done))
     exited.then((code) => reject(new Error(`the lock holder ended before it held the lock, code ${code}`)))
@@ -81,6 +83,99 @@ test("POST /api/tagContent answers 503 while another process holds the write loc
     assert.deepEqual(await contentIds(file), [1, 2, 3])
 })
 
+// The other write routes, each with a well-formed body and the query of what it would change.
+// POST /api/tags and POST /api/deleteExpression are not among them: they answer true when their
+// writes fail, and POST /api/tags answers 500 when its first read fails (defects CLI-031 and
+// CLI-028, still open).
+const writes = [
+    ["/api/readable", { id: 3, content: "Rewritten text." }, "SELECT id, readable, readable_at FROM expression ORDER BY id"],
+    ["/api/updateTag", { id: 1, name: "Renamed", color: "#00ff00" }, "SELECT id, name, color FROM tag ORDER BY id"],
+    ["/api/updateTagContent", { contentId: 1, tagId: 3, text: "first excerpt" }, "SELECT id, tag_id, text FROM taggedcontent ORDER BY id"],
+    ["/api/deleteTaggedContent", { id: 1 }, "SELECT id FROM taggedcontent ORDER BY id"],
+    ["/api/deleteMedia", { url: "https://site-b.example.invalid/img/one.png", expressionId: 1 }, "SELECT id FROM media ORDER BY id"]
+]
+
+const rowsOf = async (file, sql) => {
+    const db = await openDb(file)
+    try {
+        return await db.all(sql)
+    } finally {
+        await db.close()
+    }
+}
+
+for (const [route, json, state] of writes) {
+    test(`POST ${route} answers 503 while another process holds the write lock, and changes nothing`, async (t) => {
+        const { file, headers } = await openedWith("200")
+        const before = await rowsOf(file, state)
+        const release = await holdLock(t, file)
+
+        const res = await app.request(route, { method: "POST", json, headers })
+
+        const body = await res.json()
+        assert.equal(res.status, 503, JSON.stringify(body))
+        assert.equal(body.details, "SQLITE_BUSY: database is locked")
+        assert.equal(await release(), 0)
+        assert.deepEqual(await rowsOf(file, state), before)
+    })
+}
+
+test("POST /api/tags answers true under the write lock of another process and writes nothing (defect CLI-031)", async (t) => {
+    const { file, headers } = await openedWith("200")
+    const state = "SELECT id, parent_id, name, sorting, color FROM tag ORDER BY id"
+    const before = await rowsOf(file, state)
+    const release = await holdLock(t, file)
+
+    // Its prepared statements run outside its transaction: each deletion fails on SQLITE_BUSY and is
+    // only logged, the empty transaction commits, and the route answers true.
+    const res = await app.request("/api/tags", { method: "POST", json: { landId: 1, tags: [] }, headers })
+
+    assert.deepEqual({ status: res.status, body: await res.json() }, { status: 200, body: true })
+    assert.equal(await release(), 0)
+    assert.deepEqual(await rowsOf(file, state), before)
+})
+
+// The handle on which POST /api/tags answered 500, its first read refused by an exclusive lock, is
+// retired once its file is replaced by a rename and designated again. closeAll() resolves once
+// every close it waits for has ended, that of the retired handle included: the test waits for the
+// end of that close, not for a fixed delay.
+test("a handle on which POST /api/tags answered 500 under an exclusive lock closes once its file is replaced", { timeout: 10000 }, async (t) => {
+    const { file, headers } = await openedWith("200")
+    const handle = await openDatabase(path.basename(file))
+    const release = await holdLock(t, file, "exclusive")
+    const prepare = t.mock.method(handle, "prepare")
+    const res = await app.request("/api/tags", { method: "POST", json: { landId: 1, tags: [] }, headers })
+    // Nothing is prepared before the refused read: no statement is left for the garbage collector
+    // to finalize, whose timing would decide the close
+    assert.equal(prepare.mock.callCount(), 0)
+    assert.deepEqual({ status: res.status, error: (await res.json()).error }, { status: 500, error: "Database error fetching current tags" })
+    assert.equal(await release(), 0)
+
+    const logged = t.mock.method(console, "error", () => {})
+    fs.renameSync(await createEngineDb(), file)
+    assert.equal((await app.request("/api/lands", { headers })).status, 200)
+    await closeAll()
+
+    const failures = logged.mock.calls.map(call => String(call.arguments[0])).filter(message => /Fermeture impossible/.test(message))
+    assert.deepEqual(failures, [])
+    await assert.rejects(new Promise((resolve, reject) => handle.all("SELECT 1", (err, rows) => (err ? reject(err) : resolve(rows)))), { code: "SQLITE_MISUSE" })
+})
+
+test("POST /api/connect answers 503 while another process holds an exclusive lock", async (t) => {
+    process.env.DB_BUSY_TIMEOUT_MS = "200"
+    // A database the server has not opened yet: the lock keeps its integrity check from reading.
+    const file = await createEngineDb(app.dataRoot)
+    const connect = async () => app.request("/api/connect", { method: "POST", json: { db: path.basename(file) }, headers: await authed(app) })
+    const release = await holdLock(t, file, "exclusive")
+
+    const res = await connect()
+
+    assert.deepEqual({ status: res.status, body: await res.json() }, { status: 503, body: { error: "Base occupée, réessayer dans un instant" } })
+    assert.equal(await release(), 0)
+    // The refused opening is not kept: once the lock is gone, the database connects.
+    assert.equal((await connect()).status, 200)
+})
+
 test("reports the configured busy timeout", async (t) => {
     const logged = t.mock.method(console, "error", () => {})
     const reports = () => logged.mock.calls.filter(call => /DB_BUSY_TIMEOUT_MS/.test(String(call.arguments[0]))).length
@@ -92,12 +187,14 @@ test("reports the configured busy timeout", async (t) => {
     }
 
     assert.equal(await timeoutOf("250"), 250)
+    // The largest delay SQLite takes: beyond it, SQLite would read the value as 0, no wait at all.
+    assert.equal(await timeoutOf("2147483647"), 2147483647)
     // 5000 ms when the variable is missing or empty.
     assert.equal(await timeoutOf(undefined), 5000)
     assert.equal(await timeoutOf(""), 5000)
     assert.equal(reports(), 0)
     // Any other value keeps the default and is reported once, as the other numeric settings.
-    for (const [index, value] of ["abc", "0", "-5", "1.5", "1e3"].entries()) {
+    for (const [index, value] of ["abc", "0", "-5", "1.5", "1e3", "2147483648"].entries()) {
         assert.equal(await timeoutOf(value), 5000, value)
         assert.equal(reports(), index + 1, value)
     }

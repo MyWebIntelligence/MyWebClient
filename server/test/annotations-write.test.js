@@ -117,6 +117,27 @@ test("POST /api/deleteTaggedContent answers 404 for an unknown tagged content", 
     assert.deepEqual(await contentRows(), seedContents)
 })
 
+// Designations a deletion refuses with 400 before it touches the database. parseInt read "1abc"
+// and 1.5 as 1, and an array as its first element.
+const malformedIds = [0, -1, 1.5, "abc", "1abc", "", null, [], [1, "x"], [0], { id: 1 }]
+const missingId = { error: "Missing required parameter: id" }
+
+// A POST without any body: the server reads an empty one.
+const postWithoutBody = async (route) => app.request(route, { method: "POST", headers: await authed(app) })
+
+test("POST /api/deleteTaggedContent answers 400 for an id that is not a positive integer and deletes nothing", async () => {
+    for (const id of [[1], [1, 2], ...malformedIds]) {
+        await assertAnswer(await post("/api/deleteTaggedContent", { id }), 400, { error: "Invalid parameter: id must be a positive integer" })
+    }
+    await assertAnswer(await postWithoutBody("/api/deleteTaggedContent"), 400, missingId)
+    assert.deepEqual(await contentRows(), seedContents)
+})
+
+test("POST /api/deleteTaggedContent accepts an id written as a string of digits", async () => {
+    await assertAnswer(await post("/api/deleteTaggedContent", { id: "2" }), 200, true)
+    assert.deepEqual(await contentRows(), [seedContents[0], seedContents[2]])
+})
+
 test("GET /api/deleteTaggedContent answers 404 and deletes nothing", async () => {
     const res = await get("/api/deleteTaggedContent?id=1")
 
@@ -171,7 +192,13 @@ test("POST /api/deleteExpression answers 403 for a user token and deletes nothin
     const res = await post("/api/deleteExpression", { id: 1 }, "user")
 
     await assertAnswer(res, 403, { error: "Accès réservé au rôle admin" })
-    assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5, 6])
+    // A deletion of the admin role, asked once the refusal is answered. The server answers it
+    // before it deletes (CLI-028), and runs the statements of a deletion one after the other on
+    // the one connection of the database: once its row is gone, whatever the refused request
+    // could have queued there has run.
+    await assertAnswer(await post("/api/deleteExpression", { id: 6 }), 200, true)
+    await eventually(async () => assert.equal((await ids("expression")).includes(6), false))
+    assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5])
 })
 
 test("GET /api/deleteExpression answers 404 and deletes nothing", async () => {
@@ -217,4 +244,22 @@ test("POST /api/deleteExpression answers 400 without id", async () => {
 
     await assertAnswer(res, 400, { error: "Missing required parameter: id" })
     assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5, 6])
+})
+
+test("POST /api/deleteExpression answers 400 for an id that is neither a positive integer nor a non-empty array of them, and deletes nothing", async () => {
+    const invalid = { error: "Invalid parameter: id must be a positive integer or a non-empty array of positive integers" }
+    for (const id of malformedIds) {
+        await assertAnswer(await post("/api/deleteExpression", { id }), 400, invalid)
+    }
+    await assertAnswer(await postWithoutBody("/api/deleteExpression"), 400, missingId)
+    // The route answers before it deletes (CLI-028): a deletion asked last, once its row is gone,
+    // shows that none of the refused ones has queued a statement before it.
+    await assertAnswer(await post("/api/deleteExpression", { id: 6 }), 200, true)
+    await eventually(async () => assert.equal((await ids("expression")).includes(6), false))
+    assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5])
+})
+
+test("POST /api/deleteExpression accepts ids written as strings of digits", async () => {
+    await assertAnswer(await post("/api/deleteExpression", { id: ["5", 6] }), 200, true)
+    await eventually(async () => assert.deepEqual(await ids("expression"), [1, 2, 3, 4]))
 })

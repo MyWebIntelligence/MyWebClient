@@ -17,7 +17,7 @@ import multer from 'multer' // Pour l'upload de fichiers
 import sqlite from 'sqlite3' // Pour l'instantané des bases téléchargées
 import DataQueries from './DataQueries.js' // Ajout de .js
 import authRoutes, { verifyToken } from './authRoutes.js'
-import { dataRoot, positiveInteger, selectDatabase } from './databases.js'
+import { DATABASE_EXTENSIONS, dataRoot, positiveInteger, selectDatabase } from './databases.js'
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename); // Récupère le nom du répertoire courant
@@ -240,8 +240,8 @@ const uploadFilter = (req, file, cb) => {
         || path.parse(name).name.trim() === '') {
         return cb(new ApiError(400, 'Nom de fichier invalide'))
     }
-    const ext = path.extname(name).toLowerCase()
-    if (ext !== '.db' && ext !== '.sqlite') {
+    // La liste de la connexion : une base envoyée se connecte ensuite
+    if (!DATABASE_EXTENSIONS.includes(path.extname(name).toLowerCase())) {
         return cb(new ApiError(400, 'Seuls les fichiers .db et .sqlite sont autorisés'))
     }
     file.originalname = name

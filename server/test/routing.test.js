@@ -10,6 +10,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import jwt from "jsonwebtoken"
+import sqlite from "sqlite3"
 import { authed, createEngineDb, openDb, startApp } from "./helpers.js"
 
 const indexHtml = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "client", "public", "index.html")
@@ -60,6 +61,30 @@ for (const [method, route, json] of dataRoutes) {
     })
 }
 
+// Every route but deleteExpression and the transfer is open to the user role. Each
+// call runs on a fresh database and expects the nominal answer of its route, never 403. The read
+// of a readable text asks for an unknown expression: a known one would fetch its page.
+const userRoutes = [
+    ["POST", "/api/connect", (db) => ({ db }), 200],
+    ...dataRoutes
+        .filter(([, route]) => route !== "/api/deleteExpression")
+        .map(([method, route, json]) => [
+            method,
+            route === "/api/readable?id=1" ? "/api/readable?id=99" : route,
+            json && (() => json),
+            route === "/api/tagContent" ? 201 : 200
+        ])
+]
+
+for (const [method, route, json, status] of userRoutes) {
+    test(`${method} ${route.split("?")[0]} answers ${status}, not 403, for a user token`, async () => {
+        const db = path.basename(await createEngineDb(app.dataRoot))
+        const headers = { ...(await authed(app, "user")), "X-MWI-Database": db }
+        const response = await app.request(route, { method, json: json && json(db), headers })
+        assert.equal(response.status, status, await response.text())
+    })
+}
+
 test("GET /api/lands answers 401 for an expired or malformed token", async () => {
     const now = Math.floor(Date.now() / 1000)
     const claims = { id: 1, username: "admin", role: "admin", iat: now - 120, exp: now - 60 }
@@ -78,6 +103,19 @@ test("GET /api/lands answers 400 when no database is named", async () => {
     assert.deepEqual(await answer(response), { status: 400, body: noDatabase })
 })
 
+// Every route of the data router goes through selectDatabase: with a token, it answers 400 when no
+// database is named and 404 when the named one does not exist, before its handler runs.
+for (const [method, route, json] of dataRoutes) {
+    test(`${method} ${route.split("?")[0]} answers 400 without X-MWI-Database and 404 for a missing database`, async () => {
+        const { Authorization } = await authed(app)
+        const unnamed = await app.request(route, { method, json, headers: { Authorization } })
+        assert.deepEqual(await answer(unnamed), { status: 400, body: noDatabase })
+
+        const missing = await app.request(route, { method, json, headers: { Authorization, "X-MWI-Database": "absent.db" } })
+        assert.deepEqual(await answer(missing), { status: 404, body: { error: "Base introuvable" } })
+    })
+}
+
 test("POST /api/connect answers 401 without a token", async () => {
     const response = await app.request("/api/connect", { method: "POST", json: { db: "engine.db" } })
     assert.deepEqual(await answer(response), { status: 401, body: { error: "Non authentifié" } })
@@ -88,16 +126,38 @@ test("POST /api/connect answers 400 without db", async () => {
     assert.deepEqual(await answer(response), { status: 400, body: { error: "Missing required parameter: db" } })
 })
 
-test("POST /api/connect answers true for an engine database under DATA_ROOT", async () => {
+test("POST /api/connect answers the file name of an engine database under DATA_ROOT", async () => {
     const file = await createEngineDb(app.dataRoot)
+    const connected = { status: 200, body: { database: path.basename(file) } }
     // By its file name, or by its absolute path directly under DATA_ROOT.
-    assert.deepEqual(await answer(await connect(path.basename(file))), { status: 200, body: true })
-    assert.deepEqual(await answer(await connect(file)), { status: 200, body: true })
+    assert.deepEqual(await answer(await connect(path.basename(file))), connected)
+    assert.deepEqual(await answer(await connect(file)), connected)
+})
+
+test("POST /api/connect answers the name it resolved a designation ending with a separator to, which later requests name", async () => {
+    const file = await createEngineDb(app.dataRoot)
+    const name = path.basename(file)
+
+    for (const db of [`${file}/`, `${file}/.`]) {
+        const { status, body } = await answer(await connect(db))
+        assert.deepEqual({ status, body }, { status: 200, body: { database: name } }, db)
+        const headers = { ...(await authed(app)), "X-MWI-Database": body.database }
+        assert.equal((await app.request("/api/lands", { headers })).status, 200, db)
+    }
+})
+
+test("POST /api/connect answers the file name of an engine database uploaded as .sqlite, which later requests name", async () => {
+    const file = path.join(app.dataRoot, "engine-upload.sqlite")
+    fs.copyFileSync(await createEngineDb(), file)
+
+    assert.deepEqual(await answer(await connect(file)), { status: 200, body: { database: "engine-upload.sqlite" } })
+    const lands = await app.request("/api/lands", { headers: { ...(await authed(app)), "X-MWI-Database": "engine-upload.sqlite" } })
+    assert.equal(lands.status, 200)
 })
 
 test("POST /api/connect answers 404 for a missing database and leaves later reads working", async () => {
     const file = await createEngineDb(app.dataRoot)
-    assert.deepEqual(await answer(await connect(path.basename(file))), { status: 200, body: true })
+    assert.deepEqual(await answer(await connect(path.basename(file))), { status: 200, body: { database: path.basename(file) } })
 
     const response = await connect("missing.db")
     assert.deepEqual(await answer(response), { status: 404, body: { error: "Base introuvable" } })
@@ -139,12 +199,23 @@ test("POST /api/connect answers 422 for a file that is not an engine database", 
     })
 })
 
-test("GET /api/connect answers 404 and opens nothing", async () => {
+test("GET /api/connect answers 404 and opens nothing", async (t) => {
     const file = await createEngineDb(app.dataRoot)
+    // The server checks a database it opens through all(): its calls name the file they read.
+    const reads = t.mock.method(sqlite.Database.prototype, "all")
+    const readsOf = (db) => reads.mock.calls.filter(call => call.this.filename === fs.realpathSync(db)).length
+
     const response = await app.request(`/api/connect?db=${encodeURIComponent(path.basename(file))}`, { headers: await authed(app) })
     // The text of the API fallback: no handler of the route has run.
     assert.equal(response.status, 404)
     assert.equal(await response.text(), "API route not found")
+
+    // A connection to another database, asked once the 404 has come: once it is answered, an
+    // opening the GET had started would have run its checks as well.
+    const barrier = await createEngineDb(app.dataRoot)
+    assert.equal((await connect(path.basename(barrier))).status, 200)
+    assert.notEqual(readsOf(barrier), 0)
+    assert.equal(readsOf(file), 0)
 })
 
 test("POST /api/connect leaves sqlite_master unchanged", async (t) => {
@@ -156,7 +227,7 @@ test("POST /api/connect leaves sqlite_master unchanged", async (t) => {
     assert.deepEqual(before.filter(entry => entry.name === "idx_media_dimensions"), [])
 
     const response = await connect(file)
-    assert.deepEqual(await answer(response), { status: 200, body: true })
+    assert.deepEqual(await answer(response), { status: 200, body: { database: path.basename(file) } })
     // Connecting writes nothing to the schema of the database it opens (defect CLI-006 fixed).
     assert.deepEqual(await schema(), before)
 })

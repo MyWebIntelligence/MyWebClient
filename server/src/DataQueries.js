@@ -1,12 +1,13 @@
 // Fichier: server/src/DataQueries.js
-// Description: Ce module gère toutes les requêtes vers la base de données principale de l'application (hors admin).
-// Il est responsable de la connexion à la base de données SQLite spécifiée par l'utilisateur
-// et de l'exécution des requêtes SQL pour récupérer et manipuler les données relatives aux "lands",
-// "expressions", "domaines", "tags", contenu taggué, et médias.
+// Description: Ce module gère toutes les requêtes vers les bases du moteur (hors admin).
+// Il exécute, sur la base que désigne chaque requête, les requêtes SQL qui récupèrent et
+// manipulent les données relatives aux "lands", "expressions", "domaines", "tags", contenu taggué,
+// et médias. Les connexions elles-mêmes sont ouvertes, contrôlées et gardées par databases.js ;
+// le serveur n'écrit jamais dans le schéma d'une base.
 // Les fonctions de cet objet sont généralement exposées comme des points de terminaison API.
 
 import Mercury from "@postlight/mercury-parser" // Utilisé pour extraire le contenu "lisible" d'URLs
-import { openDatabase } from "./databases.js"
+import { connectDatabase } from "./databases.js"
 
 // La base de chaque requête est `req.db`, posée par le middleware selectDatabase de databases.js
 // d'après l'en-tête X-MWI-Database : la connexion de la base que la requête nomme, partagée par
@@ -109,6 +110,18 @@ const getSiblingExpression = (offset, req, res) => {
     })
 }
 
+/**
+ * Identifiant de ligne lu dans le corps d'une suppression : un entier strictement positif, donné
+ * en nombre ou en chaîne de chiffres. parseInt lisait « 1abc » ou 1.5 comme 1.
+ * @param {*} value - La valeur reçue.
+ * @returns {number|null} L'entier, ou null pour toute autre valeur.
+ */
+const positiveId = value => {
+    const id = typeof value === 'number' ? value
+        : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
+    return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
 // Réponse d'une écriture que SQLite refuse : 503 quand la base est restée verrouillée par un autre
 // processus au-delà du délai d'attente (DB_BUSY_TIMEOUT_MS), 500 sinon. Le corps ne change pas.
 const sendDbError = (res, err, error) => {
@@ -134,9 +147,11 @@ const DataQueries = {
      * fichier .db, ou un chemin absolu situé directement sous DATA_ROOT. La base est contrôlée
      * (intégrité, tables land et expression) et ouverte clés étrangères actives.
      * @param {object} req - L'objet requête Express. `req.body.db` désigne la base.
-     * @param {object} res - L'objet réponse Express. Retourne `true` si la base s'ouvre ; sinon
-     * `{ error }` avec le statut 400 (désignation), 403 (hors DATA_ROOT), 404 (base absente),
-     * 422 (fichier qui n'est pas une base du moteur lisible), 503 (base occupée) ou 500.
+     * @param {object} res - L'objet réponse Express. Retourne `{ database }`, le nom du fichier
+     * que la désignation a résolu, si la base s'ouvre : c'est ce nom que l'interface porte ensuite
+     * dans l'en-tête X-MWI-Database. Sinon `{ error }` avec le statut 400 (désignation), 403 (hors
+     * DATA_ROOT), 404 (base absente), 422 (fichier qui n'est pas une base du moteur lisible),
+     * 503 (base occupée) ou 500.
      */
     connect: (req, res) => {
         if (!req.body.db) {
@@ -144,9 +159,9 @@ const DataQueries = {
             res.status(400).json({ error: "Missing required parameter: db" });
             return;
         }
-        openDatabase(req.body.db).then(() => {
-            console.log(`Connected to ${req.body.db}`);
-            res.json(true);
+        connectDatabase(req.body.db).then((database) => {
+            console.log(`Connected to ${database}`);
+            res.json({ database });
         }, (err) => {
             res.status(err.status).json({ error: err.message });
         })
@@ -472,15 +487,16 @@ const DataQueries = {
 
     deleteExpression: (req, res) => dbCheck(res, () => {
         const db = req.db
-        if (!req.body.id) {
+        if (req.body.id === undefined) {
             console.error("Missing id for deleteExpression");
             res.status(400).json({ error: "Missing required parameter: id" });
             return;
         }
-        const ids = Array.isArray(req.body.id) ? req.body.id.map(id => parseInt(id)) : [parseInt(req.body.id)];
-        if (ids.some(id => isNaN(id))) {
+        // Un entier strictement positif, ou un tableau non vide de tels entiers
+        const ids = Array.isArray(req.body.id) ? req.body.id.map(positiveId) : [positiveId(req.body.id)];
+        if (ids.length === 0 || ids.includes(null)) {
             console.error("Invalid id(s) for deleteExpression:", req.body.id);
-            res.status(400).json({ error: "Invalid parameter: id(s) must be numeric" });
+            res.status(400).json({ error: "Invalid parameter: id must be a positive integer or a non-empty array of positive integers" });
             return;
         }
 
@@ -572,16 +588,18 @@ const DataQueries = {
             return;
         }
 
-        const insert = db.prepare("INSERT INTO tag (land_id, parent_id, name, sorting, color) VALUES (?, ?, ?, ?, ?)")
-        const update = db.prepare("UPDATE tag SET parent_id = ?, name = ?, sorting = ?, color = ? WHERE id = ?")
-        const remove = db.prepare("DELETE FROM tag WHERE id = ?")
-
         db.all('SELECT id FROM tag WHERE land_id = ?', [landId], (err, currentDbRows) => {
             if (err) {
                 console.error("Error fetching current tags in setTags:", err.message);
                 res.status(500).json({ error: "Database error fetching current tags", details: err.message });
                 return;
             }
+
+            // Préparées une fois la lecture faite : une lecture refusée ne laisse aucune instruction
+            // préparée, qui empêcherait la fermeture de la connexion (SQLITE_BUSY)
+            const insert = db.prepare("INSERT INTO tag (land_id, parent_id, name, sorting, color) VALUES (?, ?, ?, ?, ?)")
+            const update = db.prepare("UPDATE tag SET parent_id = ?, name = ?, sorting = ?, color = ? WHERE id = ?")
+            const remove = db.prepare("DELETE FROM tag WHERE id = ?")
 
             const prevIndex = currentDbRows.map(row => row.id)
             let nextIndex = [] // Doit être let pour être modifiable
@@ -723,15 +741,16 @@ const DataQueries = {
 
     deleteTaggedContent: (req, res) => dbCheck(res, () => {
         const db = req.db
-        if (!req.body.id) {
+        if (req.body.id === undefined) {
             console.error("Missing id for deleteTaggedContent");
             res.status(400).json({ error: "Missing required parameter: id" });
             return;
         }
-        const taggedContentId = parseInt(req.body.id);
-        if (isNaN(taggedContentId)) {
+        // Un seul identifiant : un tableau est refusé, il ne se lit plus comme son premier élément
+        const taggedContentId = positiveId(req.body.id);
+        if (taggedContentId === null) {
             console.error("Invalid id for deleteTaggedContent:", req.body.id);
-            res.status(400).json({ error: "Invalid parameter: id must be a number" });
+            res.status(400).json({ error: "Invalid parameter: id must be a positive integer" });
             return;
         }
 

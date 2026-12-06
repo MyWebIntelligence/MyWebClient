@@ -1,9 +1,11 @@
 // Fichier: server/src/databases.js
 // Description: Désignation et registre des bases du moteur que le serveur lit et écrit.
-// Une base se désigne par un nom de fichier .db, ou par un chemin absolu situé directement sous
-// DATA_ROOT, ramené à son nom. Le registre garde une connexion par base, ouverte à la première
-// demande et contrôlée avant de servir. Ce module n'importe ni app.js ni authRoutes.js : il
-// n'ouvre aucune base à l'import.
+// Une base se désigne par un nom de fichier .db ou .sqlite, ou par un chemin absolu situé
+// directement sous DATA_ROOT, ramené à son nom. Le registre garde une connexion par fichier,
+// ouverte à la première demande et contrôlée avant de servir, rouverte quand le fichier est
+// remplacé sous son nom, et fermée à l'arrêt du serveur ; l'ancienne connexion d'un fichier
+// remplacé se ferme quand la dernière requête qui la tenait l'a rendue. Ce module n'importe ni
+// app.js ni authRoutes.js : il n'ouvre aucune base à l'import.
 
 import fs from 'fs'
 import path from 'path'
@@ -13,6 +15,14 @@ const DEFAULT_DATA_ROOT = '/data'
 // Attente d'une écriture sur une base verrouillée par un autre processus. Le défaut
 // du module sqlite3 sur une connexion neuve est de 1000 ms.
 const DEFAULT_BUSY_TIMEOUT_MS = 5000
+// Plus long délai que SQLite accepte, un entier signé sur 32 bits : au-delà, il le lit comme 0 et
+// n'attend plus du tout
+const MAX_BUSY_TIMEOUT_MS = 2147483647
+/**
+ * Extensions d'une base, en minuscules : les seules que l'envoi admet (app.js) et les seules qui se
+ * connectent. Une seule liste, pour qu'une base envoyée se connecte toujours.
+ */
+export const DATABASE_EXTENSIONS = ['.db', '.sqlite']
 const NOT_READABLE = "Le fichier n'est pas une base SQLite lisible"
 const NOT_ENGINE = "Le fichier n'est pas une base du moteur : tables land et expression absentes"
 
@@ -48,16 +58,18 @@ export const positiveInteger = (name, value, fallback, max = Infinity) => {
 }
 
 /**
- * Dossier des bases, lu à chaque appel : la variable DATA_ROOT, `/data` à défaut.
- * @returns {string} Le chemin du dossier, tel que la variable le donne.
+ * Dossier des bases, lu à chaque appel : la variable DATA_ROOT, `/data` à défaut. Un chemin
+ * relatif se résout depuis le dossier de lancement du serveur : l'envoi répond alors un chemin
+ * absolu, que la connexion accepte.
+ * @returns {string} Le chemin absolu du dossier.
  */
-export const dataRoot = () => process.env.DATA_ROOT || DEFAULT_DATA_ROOT
+export const dataRoot = () => path.resolve(process.env.DATA_ROOT || DEFAULT_DATA_ROOT)
 
 const outside = () => new DatabaseError(403, 'Base hors du dossier de données')
 
 /**
- * Résout la désignation d'une base en chemin réel d'un fichier .db situé directement sous la
- * racine. Contrôles, dans cet ordre : désignation (400), confinement (403), extension (400),
+ * Résout la désignation d'une base en chemin réel d'un fichier .db ou .sqlite situé directement
+ * sous la racine. Contrôles, dans cet ordre : désignation (400), confinement (403), extension (400),
  * existence (404), puis confinement du chemin réel, qu'un lien peut faire sortir (403).
  * Les chemins se comparent après résolution des liens : le dossier temporaire de macOS, par
  * exemple, se traverse par un lien (/tmp vers /private/tmp).
@@ -92,16 +104,21 @@ export const resolveDatabasePath = (value, root) => {
         throw outside()
     }
 
-    if (path.extname(name).toLowerCase() !== '.db') {
-        throw new DatabaseError(400, 'Seuls les fichiers .db se connectent')
+    if (!DATABASE_EXTENSIONS.includes(path.extname(name).toLowerCase())) {
+        throw new DatabaseError(400, 'Seuls les fichiers .db et .sqlite se connectent')
     }
 
     let file
     try {
         file = fs.realpathSync(path.join(realRoot, name))
     } catch (fileErr) {
-        if (fileErr.code === 'ENOENT' || fileErr.code === 'ENOTDIR') {
+        // Un lien qui boucle ne mène à aucun fichier
+        if (fileErr.code === 'ENOENT' || fileErr.code === 'ENOTDIR' || fileErr.code === 'ELOOP') {
             throw new DatabaseError(404, 'Base introuvable')
+        }
+        // Un nom que le système de fichiers refuse de lire n'est pas une désignation
+        if (fileErr.code === 'ENAMETOOLONG') {
+            throw new DatabaseError(400, 'Désignation de base invalide')
         }
         throw fileErr
     }
@@ -145,7 +162,7 @@ const check = async (db) => {
     await query(db, 'PRAGMA foreign_keys = ON')
     // Délai lu à chaque ouverture, puis gardé par la connexion : une écriture sur une base que
     // tient un autre processus attend jusque-là, puis échoue sur SQLITE_BUSY
-    const busyTimeout = positiveInteger('DB_BUSY_TIMEOUT_MS', process.env.DB_BUSY_TIMEOUT_MS, DEFAULT_BUSY_TIMEOUT_MS)
+    const busyTimeout = positiveInteger('DB_BUSY_TIMEOUT_MS', process.env.DB_BUSY_TIMEOUT_MS, DEFAULT_BUSY_TIMEOUT_MS, MAX_BUSY_TIMEOUT_MS)
     await query(db, `PRAGMA busy_timeout = ${busyTimeout}`)
     const [integrity] = await query(db, 'PRAGMA quick_check(1)')
     if (!integrity || integrity.quick_check !== 'ok') {
@@ -168,47 +185,182 @@ const openHandle = (file) => new Promise((resolve, reject) => {
     })
 })
 
-// Chemin réel d'une base -> promesse de sa connexion. Une ouverture qui échoue n'y reste pas.
+// Clé d'un fichier -> entrée de sa connexion : `opening`, la promesse de la connexion, et
+// `holders`, le nombre de requêtes qui la tiennent. La clé est `${dev}:${ino}` : deux noms du même
+// fichier (une autre casse sur un disque qui l'ignore, un lien physique) partagent la connexion, et
+// un fichier remplacé sous son nom par un renommage en reçoit une autre. Une ouverture qui échoue
+// n'y reste pas.
 const registry = new Map()
+// Chemin réel d'une base -> clé du fichier qu'il désignait à la dernière demande
+const keysByPath = new Map()
+// Entrées retirées du registre, leur fichier ayant été remplacé ou le serveur s'arrêtant, suivies
+// tant que des requêtes les tiennent ou que leur fermeture n'est pas finie : chacune se ferme dès
+// qu'aucune requête ne la tient, et jamais avant ; sa fermeture attend les instructions déjà en file.
+const retired = new Set()
+
+// Ferme la connexion d'une entrée, une seule fois, une fois ouverte ; une fermeture qui échoue
+// s'écrit au journal. L'entrée quitte `retired` une fois la fermeture finie. `closed`, la promesse
+// que closeAll attend, suit alors cette fermeture.
+const closeEntry = (entry) => {
+    if (!entry.closing) {
+        entry.closing = entry.opening.then(
+            (db) => new Promise((resolve) => db.close((closeErr) => {
+                if (closeErr) {
+                    console.error(`[Bases] Fermeture impossible: ${closeErr.code || closeErr.message}`)
+                }
+                resolve()
+            })),
+            // Une ouverture refusée n'a laissé aucune connexion ouverte
+            () => {}
+        ).then(() => { retired.delete(entry) })
+        entry.markClosed(entry.closing)
+    }
+    return entry.closing
+}
+
+// Retire du registre l'entrée d'un fichier remplacé. Fermer sa connexion pendant qu'une requête la
+// tient ferait échouer ce que cette requête n'a pas encore demandé (SQLITE_MISUSE) : elle ne se
+// ferme qu'une fois rendue par sa dernière requête. Elle reste dans `retired` jusqu'à la fin de sa
+// fermeture, qu'elle ait encore des détenteurs ou non : closeAll l'attend ainsi, même quand sa
+// fermeture attend une instruction mise en file après une réponse.
+const retire = (entry) => {
+    entry.retired = true
+    retired.add(entry)
+    if (entry.holders === 0) {
+        closeEntry(entry)
+    }
+}
+
+// Désignation -> chemin réel du fichier et clé de son inode ; lève l'erreur de la désignation
+const locate = (value) => {
+    const file = resolveDatabasePath(value, dataRoot())
+    const { dev, ino } = fs.statSync(file)
+    return { file, key: `${dev}:${ino}` }
+}
 
 /**
  * Connexion à une base du moteur, ouverte à la première demande puis partagée par toutes les
- * requêtes qui la désignent.
+ * requêtes qui désignent le même fichier.
  * @param {*} value - Désignation de la base : nom de fichier, ou chemin absolu sous DATA_ROOT.
  * @returns {Promise<object>} La connexion sqlite3, clés étrangères actives.
  * Rejetée par une DatabaseError : 400, 403, 404 (désignation), 422 (fichier qui n'est pas une
  * base du moteur lisible), 503 (base occupée), 500.
  */
 export const openDatabase = (value) => {
-    let file
+    let located
     try {
-        file = resolveDatabasePath(value, dataRoot())
+        located = locate(value)
     } catch (resolveErr) {
         return Promise.reject(failure(resolveErr))
     }
-    let opening = registry.get(file)
-    if (!opening) {
-        opening = openHandle(file)
-        registry.set(file, opening)
-        opening.catch(() => {
-            if (registry.get(file) === opening) {
-                registry.delete(file)
-            }
-        })
-    }
-    return opening
+    return entryOf(located).opening
 }
 
 /**
- * Middleware des routes de données : ouvre la base que nomme l'en-tête X-MWI-Database, lu tel
- * quel, et la pose en `req.db`. Répond lui-même : 400 sans en-tête, sinon le statut du refus.
+ * Ouvre la base comme openDatabase, et rend le nom du fichier que la désignation a résolu : le
+ * nom que les requêtes suivantes portent dans l'en-tête X-MWI-Database.
+ * @param {*} value - Désignation de la base : nom de fichier, ou chemin absolu sous DATA_ROOT.
+ * @returns {Promise<string>} Le nom du fichier, sans chemin. Rejetée comme openDatabase.
+ */
+export const connectDatabase = (value) => {
+    let located
+    try {
+        located = locate(value)
+    } catch (resolveErr) {
+        return Promise.reject(failure(resolveErr))
+    }
+    return entryOf(located).opening.then(() => path.basename(located.file))
+}
+
+// Entrée de la connexion du fichier localisé : celle du registre, ou une neuve
+const entryOf = ({ file, key }) => {
+    // Le fichier de ce chemin a été remplacé : l'ancienne connexion lit un fichier qui n'a plus de
+    // nom, et SQLite y refuse toute écriture. Elle quitte le registre, une neuve s'ouvre sur le
+    // fichier présent.
+    const previous = keysByPath.get(file)
+    if (previous !== undefined && previous !== key && registry.has(previous)) {
+        retire(registry.get(previous))
+        registry.delete(previous)
+    }
+    keysByPath.set(file, key)
+    let entry = registry.get(key)
+    if (!entry) {
+        const opened = { opening: openHandle(file), holders: 0, retired: false }
+        opened.closed = new Promise((resolve) => { opened.markClosed = resolve })
+        registry.set(key, opened)
+        opened.opening.catch(() => {
+            if (registry.get(key) === opened) {
+                registry.delete(key)
+            }
+        })
+        entry = opened
+    }
+    return entry
+}
+
+// Prend la connexion de la base désignée pour une requête : un détenteur de plus. La fonction
+// `release` qu'elle rend en retire un ; la dernière requête à rendre une connexion retirée du
+// registre la ferme. Lève l'erreur de la désignation.
+const holdDatabase = (value) => {
+    const entry = entryOf(locate(value))
+    entry.holders += 1
+    const release = () => {
+        entry.holders -= 1
+        if (entry.retired && entry.holders === 0) {
+            closeEntry(entry)
+        }
+    }
+    return { opening: entry.opening, release }
+}
+
+/**
+ * Middleware des routes de données : ouvre la base que nomme l'en-tête X-MWI-Database et la pose
+ * en `req.db`, que la requête tient jusqu'à sa réponse. Le nom y arrive encodé par
+ * encodeURIComponent, car un nom hors ASCII ne passe pas tel quel dans un en-tête HTTP ; il est
+ * décodé ici. Répond lui-même : 400 sans en-tête ou pour un encodage mal formé, sinon le statut du
+ * refus.
+ * Contrainte pour toute route qui passe par ici : aucune instruction SQL après sa réponse. La
+ * connexion se rend à la réponse ; celle d'un fichier remplacé se ferme alors, et une instruction
+ * demandée ensuite échouerait sur SQLITE_MISUSE. Une instruction mise en file avant la réponse
+ * s'exécute avant la fermeture.
  */
 export const selectDatabase = (req, res, next) => {
-    const name = req.get('X-MWI-Database')
-    if (!name) {
+    const header = req.get('X-MWI-Database')
+    if (!header) {
         return res.status(400).json({ error: 'Aucune base désignée : en-tête X-MWI-Database absent' })
     }
-    openDatabase(name).then(
+    let name
+    try {
+        name = decodeURIComponent(header)
+    } catch (decodeErr) {
+        return res.status(400).json({ error: 'En-tête X-MWI-Database mal encodé' })
+    }
+    let held
+    try {
+        held = holdDatabase(name)
+    } catch (resolveErr) {
+        const err = failure(resolveErr)
+        return res.status(err.status).json({ error: err.message })
+    }
+    // La requête rend la connexion quand sa route a répondu, et seulement alors : au premier appel
+    // de res.end, une seule fois, même si l'envoi lève. Le départ du client ne rend rien : la route
+    // tient req.db jusqu'à sa réponse, et une requête reçue s'exécute jusqu'au bout, que son client
+    // reste ou parte ; sa réponse se perd s'il est parti. Le drapeau vaut pour un appel passé par
+    // une référence prise avant le premier, celle d'un middleware qui enrobe res.end à son tour.
+    const end = res.end
+    let given = false
+    res.end = function (...args) {
+        res.end = end
+        try {
+            return end.apply(this, args)
+        } finally {
+            if (!given) {
+                given = true
+                held.release()
+            }
+        }
+    }
+    held.opening.then(
         (db) => {
             req.db = db
             next()
@@ -220,20 +372,32 @@ export const selectDatabase = (req, res, next) => {
 }
 
 /**
- * Ferme toutes les connexions du registre et le vide.
+ * Ferme toutes les connexions, celles du registre comme celles qui en ont été retirées et que des
+ * requêtes tiennent encore ou dont la fermeture n'est pas finie, et vide le registre. Appelée à
+ * l'arrêt du serveur (start.js), une fois le serveur HTTP fermé : celui-ci ne compte que ses
+ * connexions, et une requête dont le client est parti peut tenir encore une base.
+ * Une connexion que personne ne tient se ferme sur-le-champ ; une autre, quand sa dernière requête
+ * a répondu, et jamais avant, quoi que dure cette requête. Chaque fermeture attend les instructions
+ * déjà en file sur sa connexion, celles qu'une requête a laissées après sa réponse comprises.
+ * closeAll ne borne donc rien : c'est l'appelant qui borne l'attente, et start.js arrête le
+ * processus 8 secondes après avoir traité le signal, sans fermer les connexions encore tenues ni
+ * attendre celles dont la fermeture n'est pas finie.
  * @returns {Promise<void>} Résolue une fois chaque connexion fermée.
  */
-export const closeAll = async () => {
-    const openings = [...registry.values()]
+export const closeAll = () => {
+    const entries = [...registry.values(), ...retired]
     registry.clear()
-    await Promise.all(openings.map((opening) => opening.then(
-        (db) => new Promise((resolve) => db.close((closeErr) => {
-            if (closeErr) {
-                console.error(`[Bases] Fermeture impossible: ${closeErr.code || closeErr.message}`)
-            }
-            resolve()
-        })),
-        // Une ouverture refusée n'a laissé aucune connexion ouverte
-        () => {}
-    )))
+    keysByPath.clear()
+    retired.clear()
+    // Chaque entrée est retirée : celle que personne ne tient se ferme ici, une autre au rendu qui
+    // la fait tomber à zéro détenteur
+    entries.forEach(retire)
+    return Promise.all(entries.map(entry => entry.closed)).then(() => {})
 }
+
+/**
+ * Nombre de connexions, du registre ou retirées, qu'au moins une requête tient encore : celui que
+ * start.js écrit au journal quand l'arrêt passe son échéance.
+ * @returns {number} Le nombre de ces connexions.
+ */
+export const heldCount = () => [...registry.values(), ...retired].filter(entry => entry.holders > 0).length

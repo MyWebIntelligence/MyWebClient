@@ -6,21 +6,24 @@
 
 import test, { after } from "node:test"
 import assert from "node:assert/strict"
+import { EventEmitter } from "node:events"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import sqlite from "sqlite3"
-import { createEngineDb, openDb } from "./helpers.js"
-import { closeAll, openDatabase } from "../src/databases.js"
+import { createEngineDb, holdLock, openDb } from "./helpers.js"
+import { closeAll, heldCount, openDatabase, selectDatabase } from "../src/databases.js"
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "mwi-database-registry-"))
 const root = path.join(work, "data")
 fs.mkdirSync(root)
 process.env.DATA_ROOT = root
+// closeAll() waits without bound for the handles still held: every wait on it here is bounded.
 after(async () => {
     await closeAll()
     fs.rmSync(work, { recursive: true, force: true })
-})
+}, { timeout: 5000 })
 
 const notReadable = "Le fichier n'est pas une base SQLite lisible"
 const notEngine = "Le fichier n'est pas une base du moteur : tables land et expression absentes"
@@ -65,6 +68,22 @@ test("reuses one handle per database", async () => {
     // The handle serves with foreign keys on, as the connection it replaces.
     assert.deepEqual(await query(first, "PRAGMA foreign_keys"), [{ foreign_keys: 1 }])
     assert.deepEqual(await query(first, "SELECT id, name FROM land ORDER BY id"), [{ id: 1, name: "alpha" }, { id: 2, name: "beta" }])
+})
+
+test("gives one handle to two spellings of one file", async () => {
+    const file = await placeEngineDb("Cased.db")
+    const handle = await openDatabase("Cased.db")
+    const original = fs.statSync(file)
+    const other = fs.statSync(path.join(root, "CASED.DB"), { throwIfNoEntry: false })
+
+    if (other && other.dev === original.dev && other.ino === original.ino) {
+        // A disk that ignores the letter case: both spellings lead to the file, and to its handle.
+        assert.equal(await openDatabase("CASED.DB"), handle)
+        assert.equal(await openDatabase(path.join(root, "cased.db")), handle)
+    } else {
+        // A disk that tells the cases apart: the other spelling designates no file.
+        await refusal("CASED.DB", 404, "Base introuvable")
+    }
 })
 
 test("rejects and closes a SQLite file without land and expression tables", async (t) => {
@@ -150,7 +169,7 @@ test("does not cache a failed open and leaves other handles usable", async () =>
     assert.deepEqual(await query(kept, "SELECT count(*) AS n FROM expression"), [{ n: 6 }])
 })
 
-test("closeAll closes every handle and empties the registry", async () => {
+test("closeAll closes every handle and empties the registry", { timeout: 5000 }, async () => {
     await placeEngineDb("closed.db")
     const before = await openDatabase("closed.db")
 
@@ -160,4 +179,196 @@ test("closeAll closes every handle and empties the registry", async () => {
     const reopened = await openDatabase("closed.db")
     assert.notEqual(reopened, before)
     assert.deepEqual(await query(reopened, "SELECT count(*) AS n FROM land"), [{ n: 2 }])
+})
+
+// A request of the data routes as selectDatabase sees it: it holds the handle of the database it
+// names until end() is called on its response, which emits "finish" as a real one does.
+const hold = async (name, end = function () { this.emit("finish") }) => {
+    const req = { get: () => name, socket: Object.assign(new EventEmitter(), { destroyed: false }) }
+    const res = Object.assign(new EventEmitter(), { end })
+    await new Promise((resolve, reject) => selectDatabase(req, res, (err) => (err ? reject(err) : resolve())))
+    return { db: req.db, res }
+}
+
+// Puts another engine database under the name of `file` by a rename, as the engine does.
+let replacements = 0
+const replaceByRename = async (file) => {
+    const replacement = path.join(work, `replacement-${++replacements}.db`)
+    fs.copyFileSync(await createEngineDb(), replacement)
+    fs.renameSync(replacement, file)
+}
+
+// Lets the pending callbacks run: a close() asked for by a release is called once they have.
+const settle = () => new Promise(resolve => setImmediate(resolve))
+
+test("closeAll waits until the last request holding each handle has answered, then closes it", { timeout: 5000 }, async () => {
+    const file = await placeEngineDb("held.db")
+    const retiredOne = await hold("held.db")
+    // The file is replaced by a rename: the next opening retires the held handle, which stays open.
+    await replaceByRename(file)
+    const current = await hold("held.db")
+    assert.notEqual(current.db, retiredOne.db)
+
+    let resolved = false
+    const closing = closeAll().then(() => { resolved = true })
+    await settle()
+    // Both requests still hold their handle: each serves, and closeAll has not resolved.
+    assert.deepEqual(await query(retiredOne.db, "SELECT count(*) AS n FROM land"), [{ n: 2 }])
+    assert.deepEqual(await query(current.db, "SELECT count(*) AS n FROM land"), [{ n: 2 }])
+    assert.equal(resolved, false)
+
+    retiredOne.res.end()
+    await settle()
+    await assert.rejects(query(retiredOne.db, "SELECT 1"), { code: "SQLITE_MISUSE" })
+    assert.deepEqual(await query(current.db, "SELECT count(*) AS n FROM land"), [{ n: 2 }])
+    assert.equal(resolved, false)
+
+    current.res.end()
+    await closing
+    await assert.rejects(query(current.db, "SELECT 1"), { code: "SQLITE_MISUSE" })
+})
+
+test("closeAll never closes a handle still held, however long its request takes", { timeout: 5000 }, async (t) => {
+    await placeEngineDb("answers-late.db")
+    const late = await hold("answers-late.db")
+    // The request answers after the test, whatever its outcome.
+    t.after(() => late.res.end())
+
+    let resolved = false
+    const closing = closeAll().then(() => { resolved = true })
+    await delay(300)
+    // The request still holds its handle: its route queries it, and closeAll still waits.
+    assert.deepEqual(await query(late.db, "SELECT count(*) AS n FROM land"), [{ n: 2 }])
+    assert.equal(resolved, false)
+
+    late.res.end()
+    await closing
+    await assert.rejects(query(late.db, "SELECT 1"), { code: "SQLITE_MISUSE" })
+})
+
+test("heldCount counts the handles a request still holds, retired ones included", async () => {
+    assert.equal(heldCount(), 0)
+    await placeEngineDb("count-free.db")
+    await openDatabase("count-free.db")
+    const file = await placeEngineDb("count-held.db")
+    const held = await hold("count-held.db")
+    // A free handle and a held one: only the held one counts.
+    assert.equal(heldCount(), 1)
+
+    // The file is replaced by a rename: the next opening retires the handle the request holds.
+    await replaceByRename(file)
+    assert.notEqual(await openDatabase("count-held.db"), held.db)
+    assert.equal(heldCount(), 1)
+
+    held.res.end()
+    assert.equal(heldCount(), 0)
+})
+
+test("heldCount still counts a handle that closeAll has retired, until its request answers", { timeout: 5000 }, async () => {
+    await placeEngineDb("count-closing.db")
+    const held = await hold("count-closing.db")
+    assert.equal(heldCount(), 1)
+
+    let resolved = false
+    const closing = closeAll().then(() => { resolved = true })
+    await settle()
+    // closeAll has emptied the registry: the handle the request holds counts all the same.
+    assert.equal(heldCount(), 1)
+    assert.equal(resolved, false)
+
+    held.res.end()
+    assert.equal(heldCount(), 0)
+    await closing
+    await assert.rejects(query(held.db, "SELECT 1"), { code: "SQLITE_MISUSE" })
+})
+
+// Queues a statement on a handle without waiting for it, as POST /api/deleteExpression does before
+// it answers: `ended` is null until its callback has run, then holds its outcome and time.
+const queue = (db, sql) => {
+    const statement = { ended: null }
+    db.run(sql, (err) => { statement.ended = { outcome: err ? err.code : "ok", at: Date.now() } })
+    return statement
+}
+
+// closeAll is asked for while a statement queued on a retired handle waits for the exclusive lock
+// of another process (an outer lock taken on the file before its replacement, so on the inode the
+// handle reads); the lock is released 300 ms later.
+const closeAllWaitsForTheQueuedStatement = async (statement, request, release) => {
+    let resolvedAt = null
+    const closing = closeAll().then(() => { resolvedAt = Date.now() })
+    await delay(300)
+    assert.equal(statement.ended, null, "the statement no longer waits for the lock")
+    assert.equal(resolvedAt, null, "closeAll resolved while a statement of the retired handle waited for the lock")
+    // No request holds the handle: it does not count, though it is not closed yet.
+    assert.equal(heldCount(), 0)
+
+    assert.equal(await release(), 0)
+    await closing
+    assert.notEqual(statement.ended, null, "closeAll resolved before the statement ended")
+    assert.ok(statement.ended.at <= resolvedAt, `the statement ended ${statement.ended.at - resolvedAt} ms after closeAll resolved`)
+    // It ran on a handle still open, whatever SQLite made of it on the replaced file.
+    assert.notEqual(statement.ended.outcome, "SQLITE_MISUSE")
+    await assert.rejects(query(request.db, "SELECT 1"), { code: "SQLITE_MISUSE" })
+}
+
+test("closeAll waits for a handle retired with no request holding it until the statement queued on it has ended", { timeout: 5000 }, async (t) => {
+    const file = await placeEngineDb("queued-free.db")
+    const request = await hold("queued-free.db")
+    const release = await holdLock(t, file, "exclusive")
+    // The request queues its statement, which waits for the lock, then answers.
+    const statement = queue(request.db, "DELETE FROM expression WHERE id = 3")
+    request.res.end()
+    // The file is replaced by a rename and designated again: the handle, which no request holds,
+    // is retired, and its close waits behind the statement.
+    await replaceByRename(file)
+    assert.notEqual(await openDatabase("queued-free.db"), request.db)
+
+    await closeAllWaitsForTheQueuedStatement(statement, request, release)
+})
+
+test("closeAll waits for a handle retired while held until the statement its last request queued has ended", { timeout: 5000 }, async (t) => {
+    const file = await placeEngineDb("queued-held.db")
+    const request = await hold("queued-held.db")
+    const release = await holdLock(t, file, "exclusive")
+    // The file is replaced by a rename and designated again while the request holds the handle.
+    await replaceByRename(file)
+    assert.notEqual(await openDatabase("queued-held.db"), request.db)
+    // The request queues its statement, which waits for the lock, then answers: its handle goes
+    // down to no holder, and its close waits behind the statement.
+    const statement = queue(request.db, "DELETE FROM expression WHERE id = 3")
+    request.res.end()
+
+    await closeAllWaitsForTheQueuedStatement(statement, request, release)
+})
+
+test("a request gives its handle back once, even when its response is ended twice through a reference taken before", async () => {
+    const file = await placeEngineDb("twice.db")
+    const first = await hold("twice.db")
+    const second = await hold("twice.db")
+    assert.equal(first.db, second.db)
+    // What a middleware that wraps end() after selectDatabase would call.
+    const end = first.res.end
+    await replaceByRename(file)
+    assert.notEqual(await openDatabase("twice.db"), first.db)
+
+    end.call(first.res)
+    end.call(first.res)
+    await settle()
+    // The second request still holds the handle: it serves.
+    assert.deepEqual(await query(second.db, "SELECT count(*) AS n FROM land"), [{ n: 2 }])
+
+    second.res.end()
+    await settle()
+    await assert.rejects(query(second.db, "SELECT 1"), { code: "SQLITE_MISUSE" })
+})
+
+test("a request gives its handle back when the end of its response throws", async () => {
+    const file = await placeEngineDb("throws.db")
+    const failing = await hold("throws.db", () => { throw new Error("the response cannot be sent") })
+    await replaceByRename(file)
+    assert.notEqual(await openDatabase("throws.db"), failing.db)
+
+    assert.throws(() => failing.res.end(), { message: "the response cannot be sent" })
+    await settle()
+    await assert.rejects(query(failing.db, "SELECT 1"), { code: "SQLITE_MISUSE" })
 })

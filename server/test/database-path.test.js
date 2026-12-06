@@ -1,6 +1,6 @@
 // File: server/test/database-path.test.js
 // Unit tests of the designation of a database: a file name, or an absolute path that sits
-// directly under DATA_ROOT, resolved to the real path of a .db file of that directory.
+// directly under DATA_ROOT, resolved to the real path of a .db or .sqlite file of that directory.
 // databases.js opens no database at import: the module is imported directly.
 
 import test, { after } from "node:test"
@@ -81,11 +81,13 @@ test("rejects a nested path with 403", () => {
     refused("missing-dir/corpus.db", 403)
 })
 
-test("rejects another extension with 400", () => {
+test("accepts .sqlite as the upload does, and rejects any other extension with 400", () => {
     fs.writeFileSync(path.join(root, "notes.txt"), "")
     fs.writeFileSync(path.join(root, "corpus.sqlite"), "")
+    // One list of extensions for the upload and the connection: an uploaded .sqlite connects.
+    assert.equal(resolveDatabasePath("corpus.sqlite", root), path.join(realRoot, "corpus.sqlite"))
     refused("notes.txt", 400)
-    refused("corpus.sqlite", 400)
+    refused("corpus.sqlite3", 400)
     refused("corpus", 400)
     // Confinement comes first: outside DATA_ROOT, the extension is not looked at.
     refused("../notes.txt", 403)
@@ -102,6 +104,15 @@ test("reports a missing file with 404", () => {
     refused(path.join(root, "missing.db"), 404)
     fs.mkdirSync(path.join(root, "folder.db"))
     refused("folder.db", 404)
+})
+
+test("reports a link that loops with 404", () => {
+    fs.symlinkSync("loop.db", path.join(root, "loop.db"))
+    refused("loop.db", 404)
+})
+
+test("rejects a name too long for the file system with 400", () => {
+    refused(`${"a".repeat(4997)}.db`, 400)
 })
 
 test("reports a missing root with a named error, without its path", () => {
@@ -126,4 +137,7 @@ test("reads DATA_ROOT at each call and defaults to /data", (t) => {
     assert.equal(dataRoot(), "/data")
     process.env.DATA_ROOT = root
     assert.equal(dataRoot(), root)
+    // A relative path is read from the working directory of the server.
+    process.env.DATA_ROOT = path.join("relative", "data")
+    assert.equal(dataRoot(), path.resolve("relative", "data"))
 })

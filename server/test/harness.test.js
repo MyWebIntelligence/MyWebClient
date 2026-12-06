@@ -8,6 +8,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import sqlite from "sqlite3"
 import { authed, connectFreshDb, createEngineDb, eventually, login, openDb, seedUser, startApp } from "./helpers.js"
 
 const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
@@ -119,8 +120,11 @@ test("starts the application on a loopback port", async (t) => {
     const lands = await app.request("/api/lands", { headers: await authed(app) })
     assert.deepEqual(await lands.json(), [{ id: 1, name: "alpha" }, { id: 2, name: "beta" }])
 
+    const closes = t.mock.method(sqlite.Database.prototype, "close")
     await app.stop()
     await assert.rejects(app.request("/api/lands"))
+    // stop() closes the handles of the engine databases as well.
+    assert.equal(closes.mock.calls.filter(call => call.this.filename === fs.realpathSync(file)).length, 1)
 })
 
 test("refuses an ADMIN_DB_PATH outside the temporary directory", async () => {
