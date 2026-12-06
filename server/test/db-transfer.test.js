@@ -1,5 +1,5 @@
 // File: server/test/db-transfer.test.js
-// Tests of the two database transfer routes, the only routes behind the token guard: the upload
+// Tests of the two database transfer routes, reserved to a token of the admin role: the upload
 // of a database into DATA_ROOT and the download of a snapshot of a database by its path. The
 // error middleware that closes the application is tested here too, through these routes.
 // A test that still freezes a defect names its finding. Every file sent or fetched is disposable:
@@ -13,14 +13,16 @@ import net from "node:net"
 import path from "node:path"
 import util from "node:util"
 import sqlite from "sqlite3"
-import { createEngineDb, eventually, login, openDb, seedUser, startApp } from "./helpers.js"
+import { authed, createEngineDb, eventually, login, openDb, seedUser, startApp } from "./helpers.js"
 
 let app
-let token
+let token // of an admin account
+
+const roleRefused = { status: 403, body: { error: "Accès réservé au rôle admin" } }
 
 before(async () => {
     app = await startApp()
-    token = await login(app, await seedUser(app))
+    token = await login(app, await seedUser(app, { role: "admin" }))
 })
 
 after(() => app.stop())
@@ -365,6 +367,15 @@ test("POST /api/db/upload answers 401 without a token", async () => {
     const response = await upload("no-token.db", await databaseBytes(), {})
 
     assert.deepEqual(await answer(response), { status: 401, body: { error: "Non authentifié" } })
+    assert.deepEqual(stored(), before)
+})
+
+test("POST /api/db/upload answers 403 for a user token and writes no file", async () => {
+    const before = stored()
+
+    const response = await upload("user-token.db", await databaseBytes(), await authed(app, "user"))
+
+    assert.deepEqual(await answer(response), roleRefused)
     assert.deepEqual(stored(), before)
 })
 
@@ -748,6 +759,25 @@ test("GET /api/db/download answers 401 without a valid token", async () => {
     assert.deepEqual(await answer(withMalformedToken), { status: 401, body: { error: "Token invalide ou expiré" } })
 })
 
+test("GET /api/db/download answers 403 for a user token", async () => {
+    const file = path.join(app.dataRoot, "role-guarded.db")
+    await placeDatabase(file)
+
+    const response = await download(file, await authed(app, "user"))
+
+    assert.deepEqual(await answer(response), roleRefused)
+})
+
+test("HEAD /api/db/download answers 403 for a user token", async () => {
+    const file = path.join(app.dataRoot, "role-guarded-head.db")
+    await placeDatabase(file)
+
+    const response = await app.request(downloadRoute(file), { method: "HEAD", headers: await authed(app, "user") })
+
+    assert.equal(response.status, 403)
+    assert.equal(response.headers.get("content-disposition"), null)
+})
+
 test("GET /api/db/download answers 400 without a path", async () => {
     const response = await app.request("/api/db/download", { headers: bearer() })
 
@@ -990,10 +1020,10 @@ test("GET /api/db/download serves a write the server has just committed to a dat
     const setup = await openDb(file)
     assert.deepEqual(await setup.all("PRAGMA journal_mode = WAL"), [{ journal_mode: "wal" }])
     await setup.close()
-    const connected = await app.request(`/api/connect?db=${encodeURIComponent(file)}`)
+    const connected = await app.request(`/api/connect?db=${encodeURIComponent(file)}`, { headers: bearer() })
     assert.equal(await connected.json(), true)
     const marker = "annotation saved through the server, a moment before the download"
-    const saved = await app.request("/api/readable", { method: "POST", json: { id: 1, content: marker } })
+    const saved = await app.request("/api/readable", { method: "POST", json: { id: 1, content: marker }, headers: bearer() })
     assert.equal(await saved.json(), true)
     // The write is committed and waits in the -wal file: the main file does not hold it yet.
     const source = fs.readFileSync(file)

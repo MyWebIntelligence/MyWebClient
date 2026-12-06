@@ -507,14 +507,14 @@ const DataQueries = {
     }),
 
     deleteExpression: (req, res) => dbCheck(res, () => {
-        if (!req.query.id) {
+        if (!req.body.id) {
             console.error("Missing id for deleteExpression");
             res.status(400).json({ error: "Missing required parameter: id" });
             return;
         }
-        const ids = Array.isArray(req.query.id) ? req.query.id.map(id => parseInt(id)) : [parseInt(req.query.id)];
+        const ids = Array.isArray(req.body.id) ? req.body.id.map(id => parseInt(id)) : [parseInt(req.body.id)];
         if (ids.some(id => isNaN(id))) {
-            console.error("Invalid id(s) for deleteExpression:", req.query.id);
+            console.error("Invalid id(s) for deleteExpression:", req.body.id);
             res.status(400).json({ error: "Invalid parameter: id(s) must be numeric" });
             return;
         }
@@ -753,14 +753,14 @@ const DataQueries = {
     }),
 
     deleteTaggedContent: (req, res) => dbCheck(res, () => {
-        if (!req.query.id) {
+        if (!req.body.id) {
             console.error("Missing id for deleteTaggedContent");
             res.status(400).json({ error: "Missing required parameter: id" });
             return;
         }
-        const taggedContentId = parseInt(req.query.id);
+        const taggedContentId = parseInt(req.body.id);
         if (isNaN(taggedContentId)) {
-            console.error("Invalid id for deleteTaggedContent:", req.query.id);
+            console.error("Invalid id for deleteTaggedContent:", req.body.id);
             res.status(400).json({ error: "Invalid parameter: id must be a number" });
             return;
         }

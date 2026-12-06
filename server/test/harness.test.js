@@ -8,7 +8,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { connectFreshDb, createEngineDb, eventually, login, openDb, seedUser, startApp } from "./helpers.js"
+import { authed, connectFreshDb, createEngineDb, eventually, login, openDb, seedUser, startApp } from "./helpers.js"
 
 const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 
@@ -84,22 +84,39 @@ test("starts the application on a loopback port", async (t) => {
     const appSource = fs.readFileSync(new URL("../src/app.js", import.meta.url), "utf8")
     assert.doesNotMatch(appSource, /dotenv/, "loading .env belongs to start.js, not to app.js")
 
-    // No engine database is connected yet.
-    assert.equal((await app.request("/api/lands")).status, 503)
+    // The data routes ask for a token.
+    assert.equal((await app.request("/api/lands")).status, 401)
 
     const user = await seedUser(app)
     const token = await login(app, user)
     const me = await app.request("/api/auth/me", { headers: { Authorization: `Bearer ${token}` } })
     assert.equal((await me.json()).username, user.username)
+    // No engine database is connected yet.
+    assert.equal((await app.request("/api/lands", { headers: { Authorization: `Bearer ${token}` } })).status, 503)
 
     // The server writes the access log without waiting for it before it answers.
     const accounts = await openDb(app.adminDbPath)
     t.after(() => accounts.close())
     await eventually(async () => assert.equal(await count(accounts, "access_logs", "status = 'success'"), 1))
 
+    // Run inside this test: the application starts once per file, and the access log above
+    // counts one login only.
+    await t.test("authed requests carry the token issued by login", async () => {
+        for (const role of ["admin", "user"]) {
+            const headers = await authed(app, role)
+            assert.match(headers.Authorization, /^Bearer \S+$/)
+            const account = await app.request("/api/auth/me", { headers })
+            assert.equal(account.status, 200)
+            assert.equal((await account.json()).role, role)
+            assert.deepEqual(await authed(app, role), headers)
+        }
+        // One login per role, whatever the number of calls.
+        await eventually(async () => assert.equal(await count(accounts, "access_logs", "status = 'success'"), 3))
+    })
+
     const file = await connectFreshDb(app)
     assert.equal(underTmpdir(file), true)
-    const lands = await app.request("/api/lands")
+    const lands = await app.request("/api/lands", { headers: await authed(app) })
     assert.deepEqual(await lands.json(), [{ id: 1, name: "alpha" }, { id: 2, name: "beta" }])
 
     await app.stop()

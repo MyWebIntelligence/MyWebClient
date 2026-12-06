@@ -5,7 +5,7 @@
 
 import test, { after, afterEach, before, beforeEach } from "node:test"
 import assert from "node:assert/strict"
-import { connectFreshDb, openDb, startApp } from "./helpers.js"
+import { authed, connectFreshDb, openDb, startApp } from "./helpers.js"
 
 let app
 let db // second connection to the database the server writes
@@ -16,7 +16,7 @@ after(() => app.stop())
 beforeEach(async () => { db = await openDb(await connectFreshDb(app)) })
 afterEach(() => db.close())
 
-const post = (route, json) => app.request(route, { method: "POST", json })
+const post = async (route, json) => app.request(route, { method: "POST", json, headers: await authed(app) })
 
 const assertAnswer = async (res, status, body) => {
     assert.equal(res.status, status)

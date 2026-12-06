@@ -18,8 +18,12 @@ import jwt from "jsonwebtoken"
 
 const serverSrc = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src")
 const adminPassword = "Synthetic-Passw0rd!"
-const jwtSecret = `launch-secret-${crypto.randomBytes(12).toString("hex")}`
+// Exactly the 32 characters the server requires at least: the launch also checks that bound.
+const jwtSecret = `launch-secret-${crypto.randomBytes(9).toString("hex")}`
 const sentinel = `launch-sentinel-${crypto.randomBytes(12).toString("hex")}`
+// The .env file holds secrets only. ADMIN_DB_PATH and PORT, which the server prints on purpose,
+// come from the environment of the process.
+const dotenv = { JWT_SECRET: jwtSecret, MWI_LAUNCH_SENTINEL: sentinel }
 
 let dir // temporary root of this file
 let cwd // foreign working directory of the launched processes
@@ -101,7 +105,7 @@ before(async () => {
     cwd = path.join(dir, "foreign-working-directory")
     fs.mkdirSync(cwd)
     adminDbPath = path.join(dir, "accounts.db")
-    fs.writeFileSync(path.join(cwd, ".env"), `JWT_SECRET=${jwtSecret}\nMWI_LAUNCH_SENTINEL=${sentinel}\n`)
+    fs.writeFileSync(path.join(cwd, ".env"), Object.entries(dotenv).map(([name, value]) => `${name}=${value}\n`).join(""))
 
     await new Promise((resolve, reject) => {
         execFile(process.execPath, [path.join(serverSrc, "initAdmin.js")], {
@@ -127,16 +131,18 @@ after(async () => {
 test("starts with plain node from a foreign working directory", async () => {
     const response = await request("/")
     assert.equal(response.status, 200)
+    assert.equal(jwtSecret.length, 32, "the JWT_SECRET of the .env file is not at the lower bound")
     assert.match(server.stdout, new RegExp(`Listening on port ${port}`))
     assert.equal(server.child.exitCode, null, "the server has exited")
     assert.equal(fs.existsSync(path.join(cwd, "admin.db")), false, "admin.db was created in the working directory")
 })
 
-test("prints no value read from the .env file", async () => {
+test("prints no secret read from the .env file", async () => {
     await login()
     const output = server.stdout + server.stderr
-    assert.equal(output.includes(jwtSecret), false, "the JWT_SECRET value appears in the server output")
-    assert.equal(output.includes(sentinel), false, "the sentinel value appears in the server output")
+    for (const [name, value] of Object.entries(dotenv)) {
+        assert.equal(output.includes(value), false, `the ${name} value appears in the server output`)
+    }
 })
 
 test("signs tokens with the JWT_SECRET of the .env file", async () => {

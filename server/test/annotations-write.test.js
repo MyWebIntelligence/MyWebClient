@@ -6,7 +6,7 @@
 
 import test, { after, afterEach, before, beforeEach } from "node:test"
 import assert from "node:assert/strict"
-import { connectFreshDb, eventually, openDb, startApp } from "./helpers.js"
+import { authed, connectFreshDb, eventually, openDb, startApp } from "./helpers.js"
 
 let app
 let db // second connection to the database the server writes
@@ -17,8 +17,9 @@ after(() => app.stop())
 beforeEach(async () => { db = await openDb(await connectFreshDb(app)) })
 afterEach(() => db.close())
 
-const get = (route) => app.request(route)
-const post = (route, json) => app.request(route, { method: "POST", json })
+// With the token of an account of the given role, admin by default.
+const get = async (route, role) => app.request(route, { headers: await authed(app, role) })
+const post = async (route, json, role) => app.request(route, { method: "POST", json, headers: await authed(app, role) })
 
 const assertAnswer = async (res, status, body) => {
     assert.equal(res.status, status)
@@ -47,6 +48,14 @@ test("POST /api/tagContent answers 201 with the id of the new tagged content", a
         ...seedContents,
         { id: 4, tag_id: 4, expression_id: 2, text: "Another page", from_char: 0, to_char: 12 }
     ])
+})
+
+test("POST /api/tagContent answers 201 for a user token", async () => {
+    // Annotating is a right of the user role.
+    const res = await post("/api/tagContent", { tagId: 4, expressionId: 2, text: "Another page", start: 0, end: 12 }, "user")
+
+    await assertAnswer(res, 201, { id: 4, message: "Tagged content created successfully" })
+    assert.deepEqual(await ids("taggedcontent"), [1, 2, 3, 4])
 })
 
 test("POST /api/tagContent accepts inverted bounds (defect CLI-033)", async () => {
@@ -94,17 +103,26 @@ test("POST /api/updateTagContent answers 404 for an unknown tagged content", asy
     assert.deepEqual(await contentRows(), seedContents)
 })
 
-test("GET /api/deleteTaggedContent deletes the tagged content", async () => {
-    const res = await get("/api/deleteTaggedContent?id=1")
+test("POST /api/deleteTaggedContent deletes the tagged content", async () => {
+    const res = await post("/api/deleteTaggedContent", { id: 1 })
 
     await assertAnswer(res, 200, true)
     assert.deepEqual(await contentRows(), seedContents.slice(1))
 })
 
-test("GET /api/deleteTaggedContent answers 404 for an unknown tagged content", async () => {
-    const res = await get("/api/deleteTaggedContent?id=99")
+test("POST /api/deleteTaggedContent answers 404 for an unknown tagged content", async () => {
+    const res = await post("/api/deleteTaggedContent", { id: 99 })
 
     await assertAnswer(res, 404, { error: "TaggedContent with id 99 not found." })
+    assert.deepEqual(await contentRows(), seedContents)
+})
+
+test("GET /api/deleteTaggedContent answers 404 and deletes nothing", async () => {
+    const res = await get("/api/deleteTaggedContent?id=1")
+
+    // The text of the API fallback: no handler of the route has run.
+    assert.equal(res.status, 404)
+    assert.equal(await res.text(), "API route not found")
     assert.deepEqual(await contentRows(), seedContents)
 })
 
@@ -149,10 +167,26 @@ test("POST /api/deleteMedia answers 404 when the URL differs", async () => {
     assert.deepEqual(await ids("media"), [1, 2, 3])
 })
 
-test("GET /api/deleteExpression answers true before deleting (defects CLI-003, CLI-028)", async () => {
+test("POST /api/deleteExpression answers 403 for a user token and deletes nothing", async () => {
+    const res = await post("/api/deleteExpression", { id: 1 }, "user")
+
+    await assertAnswer(res, 403, { error: "Accès réservé au rôle admin" })
+    assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5, 6])
+})
+
+test("GET /api/deleteExpression answers 404 and deletes nothing", async () => {
+    const res = await get("/api/deleteExpression?id=1")
+
+    // The text of the API fallback: no handler of the route has run.
+    assert.equal(res.status, 404)
+    assert.equal(await res.text(), "API route not found")
+    assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5, 6])
+})
+
+test("POST /api/deleteExpression answers true before deleting (defect CLI-028)", async () => {
     // The test holds the write lock: the server cannot delete before the lock is released.
     await db.run("BEGIN IMMEDIATE")
-    const res = await get("/api/deleteExpression?id=1")
+    const res = await post("/api/deleteExpression", { id: 1 })
     await assertAnswer(res, 200, true)
     assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5, 6])
     await db.run("ROLLBACK")
@@ -166,8 +200,8 @@ test("GET /api/deleteExpression answers true before deleting (defects CLI-003, C
     })
 })
 
-test("GET /api/deleteExpression deletes every expression named by id[]", async () => {
-    const res = await get("/api/deleteExpression?id[]=1&id[]=2")
+test("POST /api/deleteExpression deletes every expression of an id array", async () => {
+    const res = await post("/api/deleteExpression", { id: [1, 2] })
 
     await assertAnswer(res, 200, true)
     await eventually(async () => {
@@ -178,8 +212,8 @@ test("GET /api/deleteExpression deletes every expression named by id[]", async (
     })
 })
 
-test("GET /api/deleteExpression answers 400 without id", async () => {
-    const res = await get("/api/deleteExpression")
+test("POST /api/deleteExpression answers 400 without id", async () => {
+    const res = await post("/api/deleteExpression", {})
 
     await assertAnswer(res, 400, { error: "Missing required parameter: id" })
     assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5, 6])

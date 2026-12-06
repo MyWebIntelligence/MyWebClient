@@ -10,11 +10,28 @@ import bcrypt from "bcrypt"
 import jwt from "jsonwebtoken"
 import AdminDB from "./AdminDB.js"
 
+// Secret de signature des JWT, obligatoire et sans valeur de repli : 32 caractères au moins.
+// Le contrôle précède l'ouverture de admin.db, pour qu'un serveur qui refuse de démarrer ne crée
+// aucun fichier. L'erreur levée à l'import arrête le processus en code 1 ; son message nomme la
+// variable, jamais sa valeur.
+const JWT_SECRET = process.env.JWT_SECRET
+if (typeof JWT_SECRET !== "string" || JWT_SECRET.length < 32) {
+    throw new Error("JWT_SECRET doit être défini et compter au moins 32 caractères")
+}
+const JWT_ALGORITHM = "HS256" // Seul algorithme admis, à la signature comme à la vérification
+const JWT_EXPIRES_IN = "7d" // Durée de validité du token
+
 const router = express.Router() // Crée un nouveau routeur Express
 const adminDB = AdminDB.connectAdminDB() // Initialise la connexion à la base de données admin
 
-const JWT_SECRET = process.env.JWT_SECRET || "jwt_super_secret_key"
-const JWT_EXPIRES_IN = "7d" // Durée de validité du token
+/**
+ * Vérifie un jeton émis par ce serveur : signature HS256 par JWT_SECRET et date d'expiration.
+ * Seul point de vérification des jetons : /api/auth/me et les gardes de app.js passent par lui.
+ * @param {string} token - Le jeton, sans le préfixe "Bearer ".
+ * @returns {object} Les claims du jeton (id, username, role, iat, exp).
+ * @throws {Error} Si le jeton est mal formé, expiré, signé par un autre secret ou par un autre algorithme.
+ */
+const verifyToken = (token) => jwt.verify(token, JWT_SECRET, { algorithms: [JWT_ALGORITHM] })
 
 // Suppression de la gestion de session : tout est géré par JWT désormais
 
@@ -56,7 +73,7 @@ router.post("/login", (req, res) => {
         // Réinitialiser compteur d'échecs, générer le JWT, mettre à jour la session
         AdminDB.resetFailedAttempts(user.id, () => {})
         const payload = { id: user.id, username: user.username, role: user.role }
-        const token = jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN })
+        const token = jwt.sign(payload, JWT_SECRET, { algorithm: JWT_ALGORITHM, expiresIn: JWT_EXPIRES_IN })
         AdminDB.updateLastSession(user.id, () => {})
         AdminDB.addAccessLog({ user_id: user.id, ip: req.ip, status: "success", reason: "login" }, () => {})
         res.json({
@@ -91,7 +108,7 @@ router.get("/me", (req, res) => {
     }
     const token = authHeader.split(" ")[1]
     try {
-        const decoded = jwt.verify(token, JWT_SECRET)
+        const decoded = verifyToken(token)
         AdminDB.findUserById(decoded.id, (err, user) => {
             if (err || !user) return res.status(404).json({ error: "Utilisateur non trouvé" })
             res.json({ id: user.id, username: user.username, role: user.role, last_session: user.last_session })
@@ -178,5 +195,5 @@ router.post("/reset", async (req, res) => {
 
 export default router
 
-// Secret de signature des JWT, lu en un seul point : app.js l'importe pour vérifier les jetons.
-export { JWT_SECRET }
+// Vérification des jetons, en un seul point : app.js l'importe pour ses gardes.
+export { verifyToken }

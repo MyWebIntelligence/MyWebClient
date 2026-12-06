@@ -6,7 +6,7 @@
 import test, { after, before } from "node:test"
 import assert from "node:assert/strict"
 import http from "node:http"
-import { connectFreshDb, openDb, startApp } from "./helpers.js"
+import { authed, connectFreshDb, openDb, startApp } from "./helpers.js"
 
 let app
 let engineDb // path of the database the server reads
@@ -19,7 +19,7 @@ before(async () => {
 after(() => app.stop())
 
 const get = async (route) => {
-    const response = await app.request(route)
+    const response = await app.request(route, { headers: await authed(app) })
     return { status: response.status, body: await response.json() }
 }
 

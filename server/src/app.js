@@ -15,9 +15,8 @@ import crypto from 'crypto' // Pour les noms de fichiers temporaires
 import { pipeline } from 'stream' // Pour relier deux flux et les fermer ensemble
 import multer from 'multer' // Pour l'upload de fichiers
 import sqlite from 'sqlite3' // Pour l'instantané des bases téléchargées
-import jwt from 'jsonwebtoken' // Pour la vérification JWT
 import DataQueries from './DataQueries.js' // Ajout de .js
-import authRoutes, { JWT_SECRET } from './authRoutes.js'
+import authRoutes, { verifyToken } from './authRoutes.js'
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename); // Récupère le nom du répertoire courant
@@ -52,6 +51,12 @@ app.use(bodyParser.urlencoded({ extended: true }))
 
 const dataRouter = express.Router();
 
+// Garde d'authentification de tout le routeur, monté sous /api après les routes
+// d'authentification : les 18 routes de données, /api/connect, les routes de transfert (qui ont
+// aussi leur garde) et tout chemin inconnu sous /api exigent un jeton. Le statique et les pages
+// hors /api restent publics.
+dataRouter.use(requireAuth)
+
 // Route pour récupérer la liste des "lands"
 dataRouter.get('/lands', (req, res) => {
     console.log(`Getting lands`)
@@ -82,9 +87,10 @@ dataRouter.get('/expression', (req, res) => {
     DataQueries.getExpression(req, res)
 })
 
-// Route pour supprimer une ou plusieurs expressions
-dataRouter.get('/deleteExpression', (req, res) => {
-    console.log(`Deleting expression #${req.query.id}`)
+// Route pour supprimer une ou plusieurs expressions, réservée au rôle admin. En POST, identifiants
+// dans le corps : une URL lue en base ne peut plus déclencher une suppression.
+dataRouter.post('/deleteExpression', requireRole('admin'), (req, res) => {
+    console.log(`Deleting expression #${req.body.id}`)
     DataQueries.deleteExpression(req, res)
 })
 
@@ -136,9 +142,9 @@ dataRouter.get('/taggedContent', (req, res) => {
     DataQueries.getTaggedContent(req, res)
 })
 
-// Route pour supprimer une instance de contenu taggué
-dataRouter.get('/deleteTaggedContent', (req, res) => {
-    console.log(`Deleting tagged content #${req.query.id}`)
+// Route pour supprimer une instance de contenu taggué, en POST, identifiant dans le corps
+dataRouter.post('/deleteTaggedContent', (req, res) => {
+    console.log(`Deleting tagged content #${req.body.id}`)
     DataQueries.deleteTaggedContent(req, res)
 })
 
@@ -164,8 +170,9 @@ dataRouter.post('/deleteMedia', (req, res) => {
 // Monter les routes de données
 app.use('/api', dataRouter);
 
-// Route pour établir la connexion à la base de données principale
-app.get('/api/connect', (req, res) => {
+// Route pour établir la connexion à la base de données principale. Sa propre garde ne dépend pas
+// de l'ordre de montage du routeur de données.
+app.get('/api/connect', requireAuth, (req, res) => {
     console.log(`Connecting to ${req.query.db}`)
     DataQueries.connect(req, res) // La fonction connect dans DataQueries se chargera de répondre
 })
@@ -361,7 +368,8 @@ const placeUpload = (partial, name) => {
     }
 }
 
-// Fonction de vérification JWT (copier le pattern de authRoutes.js)
+// Garde d'authentification : le jeton est vérifié par verifyToken (authRoutes.js), seul point de
+// vérification. Déclaration de fonction, hissée : les routes définies plus haut s'en servent.
 function requireAuth(req, res, next) {
     const authHeader = req.headers.authorization
     if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -369,11 +377,22 @@ function requireAuth(req, res, next) {
     }
     const token = authHeader.split(" ")[1]
     try {
-        const decoded = jwt.verify(token, JWT_SECRET)
+        const decoded = verifyToken(token)
         req.user = decoded
         next()
     } catch (e) {
         return res.status(401).json({ error: "Token invalide ou expiré" })
+    }
+}
+
+// Garde de rôle, posée après requireAuth : le rôle est le claim `role` du jeton, sept jours durant.
+// Déclaration de fonction, hissée elle aussi.
+function requireRole(role) {
+    return (req, res, next) => {
+        if (req.user && req.user.role === role) {
+            return next()
+        }
+        return res.status(403).json({ error: `Accès réservé au rôle ${role}` })
     }
 }
 
@@ -396,8 +415,9 @@ const receiveUpload = (req, res, next) => {
     })
 }
 
-// Route UPLOAD
-app.post('/api/db/upload', requireAuth, receiveUpload, (req, res, next) => {
+// Route UPLOAD, réservée au rôle admin. Le rôle se contrôle avant la lecture du formulaire :
+// aucun fichier ne s'écrit avant le refus.
+app.post('/api/db/upload', requireAuth, requireRole('admin'), receiveUpload, (req, res, next) => {
     if (!req.file) {
         return res.status(400).json({ error: 'Aucun fichier fourni' })
     }
@@ -660,8 +680,8 @@ const sendSnapshot = async (req, res, source, filename, closed) => {
 const MAX_DOWNLOADS = 2
 let downloads = 0
 
-// Route DOWNLOAD
-app.get('/api/db/download', requireAuth, (req, res, next) => {
+// Route DOWNLOAD, réservée au rôle admin ; Express la sert aussi pour HEAD
+app.get('/api/db/download', requireAuth, requireRole('admin'), (req, res, next) => {
     const requestedPath = req.query.path
 
     // `?path=a&path=b` donne un tableau et `?path[a]=b` un objet : seule une chaîne est un chemin

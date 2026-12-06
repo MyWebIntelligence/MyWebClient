@@ -6,6 +6,7 @@
 // The helpers never print a request line: the standard output of a test ends up in the TAP report.
 
 import assert from "node:assert/strict"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -15,13 +16,15 @@ import bcrypt from "bcrypt"
 import sqlite from "sqlite3"
 
 const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures")
-const jwtSecret = "synthetic-harness-jwt-secret"
+// Drawn at random for each test process: the server refuses a secret shorter than 32 characters.
+const jwtSecret = crypto.randomBytes(32).toString("hex")
 
 let root // temporary directory of this test process
 let template // promise of the template database, built once
 let copies = 0
 let users = 0
 let started = false
+const tokens = new Map() // role -> promise of the token of the account authed() seeded for it
 
 const tempRoot = () => {
     if (!root) {
@@ -200,13 +203,26 @@ export const login = async (app, user) => {
 }
 
 /**
- * Connects the application to a fresh copy of the engine database.
+ * Authorization header of a token issued by login() to an account of the given role. The account
+ * is seeded on the first call for that role, and its token serves every later call: one login per
+ * role and per test file.
+ * @param {object} app - What startApp() returned.
+ * @param {string} [role] - "admin" by default, or "user".
+ * @returns {Promise<object>} { Authorization: "Bearer <token>" }
+ */
+export const authed = async (app, role = "admin") => {
+    if (!tokens.has(role)) tokens.set(role, seedUser(app, { role }).then(user => login(app, user)))
+    return { Authorization: `Bearer ${await tokens.get(role)}` }
+}
+
+/**
+ * Connects the application to a fresh copy of the engine database, with the token of authed().
  * @param {object} app - What startApp() returned.
  * @returns {Promise<string>} Path of the database the server now reads and writes.
  */
 export const connectFreshDb = async (app) => {
     const file = await createEngineDb()
-    const response = await app.request(`/api/connect?db=${encodeURIComponent(file)}`)
+    const response = await app.request(`/api/connect?db=${encodeURIComponent(file)}`, { headers: await authed(app) })
     assert.equal(await response.json(), true, "the server did not connect to the fresh database")
     return file
 }
