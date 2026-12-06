@@ -236,17 +236,21 @@ Un arrêt du serveur pendant un transfert peut laisser un envoi partiel (`.uploa
 
 ### Lancer les tests
 
-Les tests du serveur utilisent le lanceur de tests intégré à Node.js (version 20 ou suivante), sans dépendance supplémentaire :
+Une seule commande lance les tests du serveur puis, s'ils passent, ceux de l'interface :
 
 ```bash
 yarn test
 ```
 
-Ils travaillent sur des bases temporaires, créées dans le dossier temporaire du système, et démarrent le serveur sur l'adresse locale `127.0.0.1`. Deux fichiers, `server/test/launch.test.js` et `server/test/login-input.test.js`, lancent le vrai point d'entrée par `node`, sur `127.0.0.1` et sur un port que le système choisit (`PORT=0`) ; `launch.test.js` le lance aussi une fois sur l'adresse `::1`. `server/test/deploy-files.test.js` lit les Dockerfiles et les fichiers Compose, sans rien construire. Les tests de l'interface se lancent à part :
+Les tests du serveur utilisent le lanceur de tests intégré à Node.js (version 20 ou suivante), sans dépendance supplémentaire. Ils travaillent sur des bases temporaires, créées dans le dossier temporaire du système, et démarrent le serveur sur l'adresse locale `127.0.0.1`. Deux fichiers, `server/test/launch.test.js` et `server/test/login-input.test.js`, lancent le vrai point d'entrée par `node`, sur `127.0.0.1` et sur un port que le système choisit (`PORT=0`) ; `launch.test.js` le lance aussi une fois sur l'adresse `::1`. `server/test/deploy-files.test.js` lit les Dockerfiles et les fichiers Compose, sans rien construire.
+
+Les tests de l'interface (jest, par `react-scripts test`) se lancent aussi seuls, suivis au besoin d'un motif de chemin (`src/app`, par exemple) :
 
 ```bash
 CI=true yarn --cwd client test
 ```
+
+`CI=true` est obligatoire : sans cette variable, `react-scripts test` passe en mode de surveillance et attend des modifications au lieu de s'arrêter. Ces tests simulent le client HTTP : ils n'ouvrent ni base ni port. Ils tournent sous Node.js 20, celui des images, comme sous Node.js 26.
 
 ## Authentification : Votre Compte Administrateur Initial
 

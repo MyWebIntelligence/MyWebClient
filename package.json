@@ -9,7 +9,7 @@
     "start": "node server/src/start.js",
     "server": "node server/src/initAdmin.js && nodemon server/src/start.js",
     "standalone": "concurrently --kill-others-on-fail \"yarn server\" \"yarn client\"",
-    "test": "node --test --test-reporter=tap server/test/*.test.js"
+    "test": "node --test --test-reporter=tap server/test/*.test.js && CI=true yarn --cwd client test"
   },
   "dependencies": {
     "@postlight/mercury-parser": "^2.2.0",
