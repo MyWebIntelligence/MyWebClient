@@ -6,7 +6,8 @@
   "scripts": {
     "postinstall": "cd client && yarn install",
     "client": "cd client && NODE_OPTIONS=--openssl-legacy-provider yarn start",
-    "server": "node server/src/initAdmin.js && NODE_OPTIONS=--openssl-legacy-provider nodemon --exec \"babel-node -r dotenv/config server/src/start.js\"",
+    "start": "node server/src/start.js",
+    "server": "node server/src/initAdmin.js && nodemon server/src/start.js",
     "standalone": "concurrently --kill-others-on-fail \"yarn server\" \"yarn client\"",
     "test": "node --test --test-reporter=tap server/test/*.test.js"
   },
@@ -17,19 +18,12 @@
     "concurrently": "^5.0.2",
     "dotenv": "^16.5.0",
     "express": "^4.17.1",
-    "express-session": "^1.18.1",
     "jsonwebtoken": "^9.0.2",
     "multer": "^2.0.2",
     "nodemon": "^2.0.2",
     "request": "2.88",
-    "resend": "^4.5.1",
     "sass": "^1.70.0",
     "sqlite3": "^5.1.7"
   },
-  "devDependencies": {
-    "@babel/core": "^7.7.7",
-    "@babel/node": "^7.7.7",
-    "@babel/plugin-proposal-nullish-coalescing-operator": "^7.8.3",
-    "@babel/preset-env": "^7.7.7"
-  }
+  "devDependencies": {}
 }
