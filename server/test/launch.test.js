@@ -3,7 +3,9 @@
 // directory that holds a test .env file (a synthetic JWT_SECRET and a sentinel key).
 // The server only receives PATH, HOME, PORT and ADMIN_DB_PATH, and DATA_ROOT when a test connects
 // a database; the admin account is created by initAdmin.js, run first from the same directory.
-// Every file is created under os.tmpdir().
+// PORT is 0: the system picks a free port when the server listens, and the tests read it from the
+// line the server prints then. No port is chosen ahead and released, which another program could
+// take in between. Every file is created under os.tmpdir().
 
 import test, { before, after, describe } from "node:test"
 import assert from "node:assert/strict"
@@ -15,7 +17,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import jwt from "jsonwebtoken"
 import { createEngineDb, eventually, holdLock, openDb } from "./helpers.js"
 
@@ -34,24 +36,20 @@ let adminDbPath
 let port
 let server
 
-// Asks the system for a free port, then releases it for the process to launch.
-const freePort = () => new Promise((resolve, reject) => {
-    const probe = net.createServer()
-    probe.once("error", reject)
-    probe.listen(0, "127.0.0.1", () => {
-        const { port: free } = probe.address()
-        probe.close(() => resolve(free))
-    })
-})
+// Every process launched by the file: the after hook stops those a failed test left running.
+const launched = new Set()
 
-// Starts start.js with plain node and collects what it writes; `exitedAt` is the time of its exit.
-const launchServer = (env) => {
-    const child = spawn(process.execPath, [path.join(serverSrc, "start.js")], {
+// Starts start.js with plain node, on PORT=0 unless `env` gives one, and collects what it writes;
+// `exitedAt` is the time of its exit. `preload` names a module that node loads first.
+const launchServer = (env, { preload } = {}) => {
+    const args = [...(preload ? ["--import", pathToFileURL(preload).href] : []), path.join(serverSrc, "start.js")]
+    const child = spawn(process.execPath, args, {
         cwd,
-        env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env },
+        env: { PATH: process.env.PATH, HOME: process.env.HOME, PORT: "0", ...env },
         stdio: ["ignore", "pipe", "pipe"]
     })
     const run = { child, stdout: "", stderr: "" }
+    launched.add(run)
     child.stdout.on("data", (chunk) => { run.stdout += chunk })
     child.stderr.on("data", (chunk) => { run.stderr += chunk })
     child.once("exit", () => { run.exitedAt = Date.now() })
@@ -79,20 +77,19 @@ const request = (route, options = {}, at = port) => fetch(`http://127.0.0.1:${at
     signal: AbortSignal.timeout(5000)
 })
 
-const waitUntilAnswering = async (run, at = port) => {
+// The port of the line the server prints once it listens. Rejects when the process exits first,
+// or prints no such line within 10 s.
+const listening = async (run) => {
     const deadline = Date.now() + 10000
-    while (Date.now() < deadline) {
+    for (;;) {
+        const line = /^Listening on port (\d+)/m.exec(run.stdout)
+        if (line) return Number(line[1])
         if (run.child.exitCode !== null) {
             throw new Error(`the server exited with code ${run.child.exitCode}: ${run.stderr}`)
         }
-        try {
-            await request("/", {}, at)
-            return
-        } catch {
-            await delay(50)
-        }
+        if (Date.now() > deadline) throw new Error("the server printed no listening line within 10 s")
+        await delay(25)
     }
-    throw new Error("the server did not answer within 10 s")
 }
 
 const login = async (at = port) => {
@@ -123,13 +120,12 @@ before(async () => {
         })
     })
 
-    port = await freePort()
-    server = launchServer({ PORT: String(port), ADMIN_DB_PATH: adminDbPath })
-    await waitUntilAnswering(server)
+    server = launchServer({ ADMIN_DB_PATH: adminDbPath })
+    port = await listening(server)
 })
 
 after(async () => {
-    if (server) await stop(server)
+    await Promise.all([...launched].map(stop))
     if (dir) fs.rmSync(dir, { recursive: true, force: true })
 })
 
@@ -140,6 +136,113 @@ test("starts with plain node from a foreign working directory", async () => {
     assert.match(server.stdout, new RegExp(`Listening on port ${port}`))
     assert.equal(server.child.exitCode, null, "the server has exited")
     assert.equal(fs.existsSync(path.join(cwd, "admin.db")), false, "admin.db was created in the working directory")
+})
+
+test("starts many servers at once on PORT=0, each answering on the port it prints", async () => {
+    // Each server reads its accounts from a copy of its own: they all run the migrations at once,
+    // and the accounts database only has the 1000 ms default wait of the sqlite3 module.
+    const runs = Array.from({ length: 10 }, (_, i) => {
+        const accounts = path.join(dir, `accounts-at-once-${i}.db`)
+        fs.copyFileSync(adminDbPath, accounts)
+        return launchServer({ ADMIN_DB_PATH: accounts })
+    })
+    try {
+        const ports = await Promise.all(runs.map(listening))
+        assert.equal(new Set(ports).size, runs.length, `ports ${ports.join(" ")}`)
+        for (const at of ports) {
+            const response = await request("/", {}, at)
+            assert.equal(response.status, 200, `port ${at}`)
+            await response.arrayBuffer()
+        }
+        for (const run of runs) run.child.kill("SIGTERM")
+        for (const run of runs) {
+            assert.deepEqual(await exitWithin(run, 5000), { code: 0, signal: null }, run.stderr)
+        }
+    } finally {
+        await Promise.all(runs.map(stop))
+    }
+})
+
+// Addresses of this machine other than its loopback, as os.networkInterfaces() lists them. An IPv6
+// link-local address is left out: a connection reaches it only through the interface it names.
+const nonLocalAddresses = () => Object.values(os.networkInterfaces()).flat()
+    .filter(({ internal, family, scopeid }) => !internal && !(family === "IPv6" && scopeid))
+    .map(({ address }) => address)
+
+// Resolves with "connected", or with the error code of a connection to the address and port.
+const connectTo = (address, at) => new Promise((resolve) => {
+    const socket = net.connect({ host: address, port: at })
+    socket.setTimeout(2000, () => {
+        socket.destroy()
+        resolve("timeout")
+    })
+    socket.once("connect", () => {
+        socket.destroy()
+        resolve("connected")
+    })
+    socket.once("error", (err) => resolve(err.code))
+})
+
+test("listens on 127.0.0.1 only when HOST is unset", async () => {
+    // The server of this file is launched without HOST.
+    assert.match(server.stdout, new RegExp(`^Listening on port ${port}, host 127\\.0\\.0\\.1$`, "m"))
+    assert.equal(await connectTo("127.0.0.1", port), "connected")
+    // Without such an address, the line is the proof.
+    for (const address of nonLocalAddresses()) {
+        assert.equal(await connectTo(address, port), "ECONNREFUSED", address)
+    }
+})
+
+test("binds the address given by HOST", async () => {
+    // The IPv6 loopback: another address than the default, that stays on the machine.
+    const run = launchServer({ ADMIN_DB_PATH: adminDbPath, HOST: "::1" })
+    const at = await listening(run)
+    assert.match(run.stdout, new RegExp(`^Listening on port ${at}, host ::1$`, "m"))
+    assert.equal(await connectTo("::1", at), "connected")
+    assert.equal(await connectTo("127.0.0.1", at), "ECONNREFUSED")
+    run.child.kill("SIGTERM")
+    assert.deepEqual(await exitWithin(run, 5000), { code: 0, signal: null }, run.stderr)
+})
+
+const reportRequestTimeout = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "report-request-timeout.js")
+
+test("sets the request timeout from REQUEST_TIMEOUT_MS, one hour by default", async () => {
+    // Node's own default, 300 s, would cut the upload of a large database.
+    const cases = [[undefined, 3600000], ["120000", 120000], ["1000", 1000], ["ten minutes", 3600000], ["0", 3600000]]
+    for (const [value, expected] of cases) {
+        const run = launchServer({ ADMIN_DB_PATH: adminDbPath, ...(value === undefined ? {} : { REQUEST_TIMEOUT_MS: value }) }, { preload: reportRequestTimeout })
+        await listening(run)
+        await eventually(() => assert.match(run.stderr, /^headers timeout \d+$/m), { timeout: 5000 })
+        assert.equal(Number(/^request timeout (\d+)$/m.exec(run.stderr)[1]), expected, `REQUEST_TIMEOUT_MS=${value}`)
+        // Node cuts a request at the later of its two delays: that of the headers never exceeds it.
+        assert.ok(Number(/^headers timeout (\d+)$/m.exec(run.stderr)[1]) <= expected, run.stderr)
+        // A value that is not a strictly positive integer is reported, and the default applies.
+        assert.equal(/REQUEST_TIMEOUT_MS n'est pas un entier strictement positif/.test(run.stderr), value !== undefined && expected !== Number(value), run.stderr)
+        await stop(run)
+    }
+})
+
+test("answers 429 to the eleventh login of a minute without AUTH_RATE_LIMIT_MAX", async () => {
+    const run = launchServer({ ADMIN_DB_PATH: adminDbPath })
+    const at = await listening(run)
+    // An unknown account: no bcrypt comparison, so the eleven attempts fit well within the window.
+    const attempt = async () => {
+        const response = await request("/api/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ identifier: "nobody", password: "Wrong-Passw0rd!" })
+        }, at)
+        await response.arrayBuffer()
+        return response
+    }
+    for (let i = 0; i < 10; i++) {
+        assert.equal((await attempt()).status, 401, `attempt ${i + 1}`)
+    }
+    const limited = await attempt()
+    assert.equal(limited.status, 429)
+    // The window of one minute: well above what the eleven attempts took.
+    assert.ok(Number(limited.headers.get("retry-after")) >= 50, limited.headers.get("retry-after"))
+    await stop(run)
 })
 
 test("prints no secret read from the .env file", async () => {
@@ -180,10 +283,9 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
         await db.close()
         assert.deepEqual(walFiles(file), [])
 
-        const at = await freePort()
-        const run = launchServer({ PORT: String(at), ADMIN_DB_PATH: adminDbPath, DATA_ROOT: dataRoot })
+        const run = launchServer({ ADMIN_DB_PATH: adminDbPath, DATA_ROOT: dataRoot })
         try {
-            await waitUntilAnswering(run, at)
+            const at = await listening(run)
             const connected = await request("/api/connect", {
                 method: "POST",
                 headers: { "Content-Type": "application/json", Authorization: `Bearer ${await login(at)}` },
@@ -202,6 +304,55 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
         }
     })
 }
+
+const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures")
+const delayClose = path.join(fixtures, "delay-close.js")
+const failClose = path.join(fixtures, "fail-close.js")
+
+test("exits with code 1, saying so, when the accounts database cannot be closed on SIGTERM", async () => {
+    const run = launchServer({ ADMIN_DB_PATH: adminDbPath }, { preload: failClose })
+    await listening(run)
+    run.child.kill("SIGTERM")
+    assert.deepEqual(await exitWithin(run, 5000), { code: 1, signal: null }, run.stderr)
+    assert.match(run.stderr, /^\[Arrêt\] Fermeture de admin\.db impossible: SQLITE_BUSY$/m)
+})
+
+test("makes the writes of a login, then closes the accounts database and exits with code 0, on SIGTERM at once", async () => {
+    // A copy of the accounts database of its own, in WAL mode: its -wal and -shm files then tell
+    // whether the server closed it before it exited.
+    const accounts = path.join(dir, "accounts-wal.db")
+    fs.copyFileSync(adminDbPath, accounts)
+    const db = await openDb(accounts)
+    let logsBefore
+    try {
+        await db.all("PRAGMA journal_mode = WAL")
+        await db.run("UPDATE users SET last_session = NULL WHERE username = 'admin'")
+        logsBefore = await db.all("SELECT status, reason FROM access_logs ORDER BY id")
+    } finally {
+        await db.close()
+    }
+    assert.deepEqual(walFiles(accounts), [])
+
+    // Each close ends 300 ms late, then says so: an exit that does not wait for it misses the line.
+    const run = launchServer({ ADMIN_DB_PATH: accounts }, { preload: delayClose })
+    const at = await listening(run)
+    await login(at)
+    // The login answers before its three writes are made; the signal follows the answer.
+    run.child.kill("SIGTERM")
+    assert.deepEqual(await exitWithin(run, 5000), { code: 0, signal: null }, run.stderr)
+    assert.deepEqual(walFiles(accounts), [], "the accounts database was left open")
+    assert.match(run.stderr, /^closed .*accounts-wal\.db$/m, "the server exited before the close of the accounts database ended")
+
+    const reopened = await openDb(accounts)
+    try {
+        assert.deepEqual(await reopened.all("SELECT status, reason FROM access_logs ORDER BY id"), [...logsBefore, { status: "success", reason: "login" }])
+        const admin = await reopened.get("SELECT failed_attempts, last_session FROM users WHERE username = 'admin'")
+        assert.equal(admin.failed_attempts, 0)
+        assert.notEqual(admin.last_session, null)
+    } finally {
+        await reopened.close()
+    }
+})
 
 // A POST with a JSON body on a connection of its own, which the server closes once it has answered
 // (agent: false): a server that is stopping waits for its open connections.
@@ -241,10 +392,9 @@ test("answers a write in flight on SIGTERM, then exits with code 0", async (t) =
     const file = path.join(dataRoot, "engine.db")
     fs.copyFileSync(await createEngineDb(), file)
 
-    const at = await freePort()
-    const run = launchServer({ PORT: String(at), ADMIN_DB_PATH: adminDbPath, DATA_ROOT: dataRoot })
+    const run = launchServer({ ADMIN_DB_PATH: adminDbPath, DATA_ROOT: dataRoot })
     try {
-        await waitUntilAnswering(run, at)
+        const at = await listening(run)
         const headers = { Authorization: `Bearer ${await login(at)}`, "X-MWI-Database": "engine.db" }
         const connected = await postOnItsOwnConnection(at, "/api/connect", headers, { db: "engine.db" })
         assert.deepEqual(connected, { status: 200, body: { database: "engine.db" } })
@@ -302,9 +452,8 @@ const launchOnEngineDb = async (name, { env = {}, connect = true } = {}) => {
     fs.mkdirSync(dataRoot)
     const file = path.join(dataRoot, "engine.db")
     fs.copyFileSync(await createEngineDb(), file)
-    const at = await freePort()
-    const run = launchServer({ PORT: String(at), ADMIN_DB_PATH: adminDbPath, DATA_ROOT: dataRoot, ...env })
-    await waitUntilAnswering(run, at)
+    const run = launchServer({ ADMIN_DB_PATH: adminDbPath, DATA_ROOT: dataRoot, ...env })
+    const at = await listening(run)
     const headers = { Authorization: `Bearer ${await login(at)}`, "X-MWI-Database": "engine.db" }
     if (connect) {
         assert.deepEqual(await postOnItsOwnConnection(at, "/api/connect", headers, { db: "engine.db" }), { status: 200, body: { database: "engine.db" } })
@@ -626,10 +775,7 @@ test("keeps an idle connection open while it answers another, then answers on it
 })
 
 test("exits with code 1 when the admin database cannot be opened", async () => {
-    const run = launchServer({
-        PORT: String(await freePort()),
-        ADMIN_DB_PATH: path.join(dir, "missing-directory", "accounts.db")
-    })
+    const run = launchServer({ ADMIN_DB_PATH: path.join(dir, "missing-directory", "accounts.db") })
     const exit = await exitWithin(run, 10000)
     await stop(run)
     assert.notEqual(exit, null, "the server is still running after 10 s")

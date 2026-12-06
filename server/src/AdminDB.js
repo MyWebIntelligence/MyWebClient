@@ -79,6 +79,18 @@ const connectAdminDB = (dbPath = process.env.ADMIN_DB_PATH || "admin.db") => {
 const ready = () => readyPromise
 
 /**
+ * Ferme la connexion à admin.db. SQLite achève d'abord les instructions déjà en file, dont les
+ * écritures qu'un login lance sans les attendre avant de répondre : start.js l'appelle à l'arrêt,
+ * une fois la dernière réponse envoyée.
+ * @returns {Promise<void>} Tenue une fois la base fermée, ou aussitôt si elle n'a jamais été ouverte ;
+ * rejetée avec l'erreur de fermeture.
+ */
+const close = () => new Promise((resolve, reject) => {
+    if (!adminDB) return resolve()
+    adminDB.close((err) => (err ? reject(err) : resolve()))
+})
+
+/**
  * Ajoute un nouvel utilisateur à la base de données.
  * Initialise le compteur d'échecs de connexion à 0 pour le nouvel utilisateur.
  * @param {object} user - L'objet utilisateur contenant username, password_hash, email, role.
@@ -204,6 +216,7 @@ const resetPassword = (userId, newHash, callback) => {
 export default {
     connectAdminDB,
     ready,
+    close,
     addUser,
     findUser,
     findUserById,

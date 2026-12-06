@@ -10,7 +10,6 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import crypto from "node:crypto"
 import fs from "node:fs"
-import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
@@ -24,16 +23,6 @@ let dir
 let accounts // { adminDbPath } of the launched server, as seedUser() takes it
 let port
 let server // { child, stdout, stderr, exited }
-
-// Asks the system for a free port, then releases it for the process to launch, as launch.test.js does.
-const freePort = () => new Promise((resolve, reject) => {
-    const probe = net.createServer()
-    probe.once("error", reject)
-    probe.listen(0, "127.0.0.1", () => {
-        const { port: free } = probe.address()
-        probe.close(() => resolve(free))
-    })
-})
 
 const request = (route, options = {}) => fetch(`http://127.0.0.1:${port}${route}`, {
     ...options,
@@ -62,15 +51,17 @@ before(async () => {
     const cwd = path.join(dir, "cwd")
     fs.mkdirSync(cwd)
     accounts = { adminDbPath: path.join(dir, "accounts.db") }
-    port = await freePort()
+    // PORT=0, as in launch.test.js: the system picks a free port, which the server prints.
     const child = spawn(process.execPath, [startJs], {
         cwd,
         env: {
             PATH: process.env.PATH,
             HOME: process.env.HOME,
-            PORT: String(port),
+            PORT: "0",
             ADMIN_DB_PATH: accounts.adminDbPath,
-            JWT_SECRET: crypto.randomBytes(32).toString("hex")
+            JWT_SECRET: crypto.randomBytes(32).toString("hex"),
+            // The file sends more logins within a minute than the default limit lets through.
+            AUTH_RATE_LIMIT_MAX: "1000"
         },
         stdio: ["ignore", "pipe", "pipe"]
     })
@@ -79,11 +70,12 @@ before(async () => {
     child.stderr.on("data", (chunk) => { server.stderr += chunk })
     server.exited = new Promise(resolve => child.once("close", resolve))
     const deadline = Date.now() + 10000
-    while (!/Listening on port/.test(server.stdout)) {
+    while (!/^Listening on port \d+/m.test(server.stdout)) {
         if (child.exitCode !== null) throw new Error(`the server exited with code ${child.exitCode}: ${server.stderr}`)
         if (Date.now() > deadline) throw new Error("the server did not listen within 10 s")
         await delay(50)
     }
+    port = Number(/^Listening on port (\d+)/m.exec(server.stdout)[1])
 })
 
 after(async () => {

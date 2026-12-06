@@ -2,13 +2,16 @@
 // Description: Point d'entrée du serveur backend Express.
 // Ce fichier charge d'abord les variables d'environnement du fichier .env, sans jamais les afficher,
 // importe l'application construite par app.js, attend que la base admin.db soit prête,
-// puis démarre le serveur sur le port spécifié (par défaut 5001 ou via la variable d'environnement PORT).
+// puis démarre le serveur sur le port spécifié (par défaut 5001 ou via la variable d'environnement PORT)
+// et sur l'adresse de HOST, la seule boucle locale 127.0.0.1 par défaut. La ligne de démarrage
+// donne le port et l'adresse réellement ouverts.
 // Si admin.db ne peut pas être ouverte ou initialisée, le serveur s'arrête avec le code 1.
 // Sur SIGTERM (docker stop) ou SIGINT (Ctrl+C), il cesse d'accepter des connexions et laisse finir
 // les requêtes en cours, sans jamais fermer une base sous l'une d'elles. Il sort au plus
 // CLOSE_WAIT_MS (8 s) après le signal : avec le code 0 si toutes ont répondu et que les instructions
-// SQL qu'elles ont mises en file se sont achevées, sinon par SIGKILL, après avoir écrit au journal
-// le nombre de bases encore tenues par une requête. Ni une requête sans base, un envoi par exemple,
+// SQL qu'elles ont mises en file se sont achevées, admin.db fermée en dernier, après les écritures
+// d'un login ; sinon par SIGKILL, après avoir écrit au journal le nombre de bases encore tenues
+// par une requête. Ni une requête sans base, un envoi par exemple,
 // ni une instruction déjà en file, celles que deleteExpression laisse après sa réponse par exemple,
 // n'y comptent. Un second signal l'arrête sur-le-champ. Réserve : une écriture de tags qui attend
 // une base verrouillée par un autre programme peut figer la boucle d'événements plus longtemps que
@@ -18,18 +21,35 @@
 
 import 'dotenv/config' // En premier : .env est lu avant l'évaluation des modules qui lisent process.env
 import fs from 'fs'
+import http from 'http'
 import app from './app.js'
 import AdminDB from './AdminDB.js'
-import { closeAll, heldCount } from './databases.js'
+import { closeAll, heldCount, positiveInteger } from './databases.js'
 
 const port = process.env.PORT || 5001 // Définit le port d'écoute du serveur
+// Adresse d'écoute : sans HOST, le serveur n'est joignable que depuis le poste. Un conteneur dont
+// le port est publié écoute sur toutes ses interfaces : HOST=0.0.0.0.
+const host = process.env.HOST || '127.0.0.1'
+// Délai de réception d'une requête entière, corps compris, en millisecondes, réglé par
+// REQUEST_TIMEOUT_MS (règle commune de positiveInteger). Celui de Node, 300 s, couperait l'envoi
+// d'une base que MAX_UPLOAD_SIZE_MB admet : 1100 Mo demandent plus de 3,7 Mo/s pour passer en
+// cinq minutes. Une heure par défaut.
+const requestTimeout = positiveInteger('REQUEST_TIMEOUT_MS', process.env.REQUEST_TIMEOUT_MS, 3600000)
 // Échéance de l'arrêt, comptée depuis que le premier signal est traité (voir la réserve du gel, en
 // tête) : sous les 10 secondes que docker stop laisse avant SIGKILL
 const CLOSE_WAIT_MS = 8000
 
 AdminDB.ready().then(
     () => {
-        const server = app.listen(port, () => console.log(`Listening on port ${port}`))
+        // Le port et l'adresse de la ligne sont ceux que le serveur a ouverts : le port est celui
+        // que le système a choisi quand PORT vaut 0
+        // Délai posé à la création du serveur : Node en tire celui des en-têtes, 60 s au plus et
+        // jamais au-delà. Posé après, un délai sous 60 s ne vaudrait que les 60 s des en-têtes.
+        const server = http.createServer({ requestTimeout }, app)
+        server.listen(port, host, () => {
+            const { address, port: opened } = server.address()
+            console.log(`Listening on port ${opened}, host ${address}`)
+        })
         let closing = false
         // Pendant l'arrêt, une connexion que son client garde ouverte se ferme dès sa réponse
         // envoyée : sinon elle retiendrait server.close jusqu'à son délai de keep-alive.
@@ -53,7 +73,15 @@ AdminDB.ready().then(
                 // l'instruction en cours, et docker stop tue le processus de l'extérieur à 10 s.
                 process.exit(1)
             }, CLOSE_WAIT_MS)
-            server.close(() => closeAll().then(() => process.exit(0)))
+            // Une fois la dernière réponse envoyée, les bases du moteur, puis admin.db, dont la
+            // fermeture attend les écritures qu'un login a lancées avant de répondre
+            server.close(() => closeAll().then(() => AdminDB.close()).then(
+                () => process.exit(0),
+                (closeErr) => {
+                    console.error(`[Arrêt] Fermeture de admin.db impossible: ${closeErr.code || closeErr.message}`)
+                    process.exit(1)
+                }
+            ))
         }
         process.on('SIGTERM', shutdown)
         process.on('SIGINT', shutdown)

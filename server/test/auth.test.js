@@ -60,6 +60,19 @@ test("POST /api/auth/login answers 200 with a token and the account", async () =
     assert.equal(exp - iat, 7 * 24 * 60 * 60)
 })
 
+test("POST /api/auth/login answers 200 for a body sent as an HTML form", async () => {
+    const user = await seedUser(app)
+    const response = await app.request("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ identifier: user.username, password: user.password }).toString()
+    })
+    const { status, body: { token, ...body } } = await answer(response)
+    assert.equal(status, 200)
+    assert.equal(body.user.id, user.id)
+    assert.equal(jwt.verify(token, app.jwtSecret).username, user.username)
+})
+
 test("POST /api/auth/login answers 401 with the common refusal on an unknown identifier", async () => {
     const response = await post("/api/auth/login", { identifier: "nobody", password: wrongPassword })
     assert.deepEqual(await answer(response), refused)

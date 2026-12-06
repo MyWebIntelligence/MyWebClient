@@ -1,13 +1,13 @@
 // Fichier: server/src/app.js
 // Description: Construit l'application Express du serveur backend, sans la mettre à l'écoute.
-// Ce fichier configure les middlewares (analyse du corps des requêtes), définit les routes API
-// pour l'authentification, l'accès aux données et le transfert de bases (upload/download),
-// et sert les fichiers statiques de l'application client React.
+// Ce fichier configure les middlewares (en-têtes de sécurité, limite de débit du login, analyse du
+// corps des requêtes), définit les routes API pour l'authentification, l'accès aux données et le
+// transfert de bases (upload/download), et sert les fichiers statiques de l'application client
+// React.
 // Il ne charge pas le fichier .env et n'ouvre aucun port : le point d'entrée start.js s'en charge,
 // et les tests montent l'application exportée sur un port local.
 
 import express from 'express'
-import bodyParser from 'body-parser' // Middleware pour analyser le corps des requêtes
 import path from 'path' // Importer path
 import { fileURLToPath } from 'url'; // Pour __dirname avec ES modules
 import fs from 'fs' // Pour les opérations sur le système de fichiers
@@ -18,11 +18,28 @@ import sqlite from 'sqlite3' // Pour l'instantané des bases téléchargées
 import DataQueries from './DataQueries.js' // Ajout de .js
 import authRoutes, { verifyToken } from './authRoutes.js'
 import { DATABASE_EXTENSIONS, dataRoot, positiveInteger, selectDatabase } from './databases.js'
+import { createRateLimiter, securityHeaders } from './security.js'
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename); // Récupère le nom du répertoire courant
 
 const app = express() // Crée une instance de l'application Express
+app.disable('x-powered-by') // Aucune réponse ne nomme Express
+
+// En-têtes de sécurité, en premier : toute réponse les porte, refus et erreurs compris
+app.use(securityHeaders)
+
+// Limite de débit du login, par adresse, lue une fois à la création de l'application. Montée avant
+// l'analyse du corps et avant les routes d'authentification : une tentative refusée par la limite
+// n'atteint ni bcrypt ni admin.db, où elle n'écrit rien. Elle passe par un routeur monté sous
+// /api/auth comme authRoutes : tout chemin que reçoit la route de login, /api/auth//login compris,
+// la traverse.
+const loginLimit = express.Router()
+loginLimit.use('/login', createRateLimiter({
+    max: positiveInteger('AUTH_RATE_LIMIT_MAX', process.env.AUTH_RATE_LIMIT_MAX, 10),
+    windowMs: positiveInteger('AUTH_RATE_LIMIT_WINDOW_MS', process.env.AUTH_RATE_LIMIT_WINDOW_MS, 60000)
+}))
+app.use('/api/auth', loginLimit)
 
 // Middlewares de base pour l'analyse du corps des requêtes
 app.use(express.json()) // Pour analyser les corps de requête JSON
@@ -39,11 +56,6 @@ const clientPath = process.env.NODE_ENV === 'production'
     : path.join(__dirname, '..', '..', 'client', 'public');
 
 app.use(express.static(clientPath));
-
-
-// Middlewares body-parser (redondant avec express.json et express.urlencoded, mais conservé pour compatibilité si DataQueries les attend)
-app.use(bodyParser.json())
-app.use(bodyParser.urlencoded({ extended: true }))
 
 // Définition des routes API pour les données principales, déléguées à DataQueries.js
 // Chaque route loggue l'action et appelle la fonction correspondante dans DataQueries.

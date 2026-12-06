@@ -109,12 +109,14 @@ export const createEngineDb = async (directory = tempRoot()) => {
  * @param {string} [options.adminDbPath] - Accounts database, under os.tmpdir(); a temporary one by default.
  * @param {boolean} [options.relativeDataRoot] - DATA_ROOT set to the relative path "data", read
  * from the working directory of the server; an absolute path by default.
+ * @param {number} [options.authRateLimitMax] - Logins allowed per minute and per address. The
+ * default is far above what a test file sends: every login of the suite comes from 127.0.0.1.
  * @returns {Promise<object>} url, root (temporary directory), adminDbPath, dataRoot (absolute in
  * either case), jwtSecret, request(route, options) and stop(). request() is fetch() on the
  * application, bounded to 5 s; the `json` option sends a JSON body, and a `signal` option
  * replaces the bound.
  */
-export const startApp = async ({ adminDbPath = path.join(tempRoot(), "admin.db"), relativeDataRoot = false } = {}) => {
+export const startApp = async ({ adminDbPath = path.join(tempRoot(), "admin.db"), relativeDataRoot = false, authRateLimitMax = 100000 } = {}) => {
     assertUnderTmpdir(adminDbPath, "ADMIN_DB_PATH")
     if (started) throw new Error("startApp() runs once per test file")
     started = true
@@ -128,6 +130,8 @@ export const startApp = async ({ adminDbPath = path.join(tempRoot(), "admin.db")
     delete process.env.NODE_ENV // static files always come from client/public
     delete process.env.MAX_UPLOAD_SIZE_MB // the default upload limit applies
     delete process.env.DB_BUSY_TIMEOUT_MS // the default wait on a locked database applies
+    process.env.AUTH_RATE_LIMIT_MAX = String(authRateLimitMax)
+    delete process.env.AUTH_RATE_LIMIT_WINDOW_MS // the default window of one minute applies
     // Should ADMIN_DB_PATH ever stop being read, the default admin.db lands in a temporary
     // directory of its own: not in the directory the suite was launched from, and not at
     // adminDbPath either, so that the tests reading the accounts database still fail.
