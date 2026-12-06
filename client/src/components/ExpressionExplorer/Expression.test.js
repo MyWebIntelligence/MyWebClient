@@ -270,7 +270,7 @@ test('r key requires edit mode', () => {
     expect(context().getReadable.mock.calls).toEqual([[7]])
 })
 
-test('s key requires edit mode', () => {
+test('s key requires edit mode', async () => {
     const {container, context} = render()
     fireEvent.click(button(container, 'Edit'))
     // In edit mode with nothing changed, the Save button is disabled: the key does nothing
@@ -287,6 +287,9 @@ test('s key requires edit mode', () => {
     press(KEY.s)
 
     expect(context().saveReadable.mock.calls).toEqual([[7, 'edited text']])
+    await act(async () => {
+        await flushPromises()
+    })
 })
 
 test('shortcuts ignore modifier keys', () => {
@@ -329,20 +332,65 @@ test('shortcuts still act with Shift', () => {
     expect(context().getReadable.mock.calls).toEqual([[7]])
 })
 
-test('readabilize flags change without waiting (defect CLI-045)', () => {
-    // The view does not wait for the extracted text: it only reaches the view through the context
-    const {container, context} = render()
+test('readabilize waits for reply and flags only real change', async () => {
+    let answer
+    const {container, context} = render({
+        // An extraction that the server answers when the test says so
+        getReadable: jest.fn(() => new Promise(resolve => { answer = resolve })),
+    })
+    const view = () => ({text: textarea(container).value, saveDisabled: button(container, 'Save').disabled})
+    const extract = async text => {
+        fireEvent.click(button(container, 'Readabilize'))
+        await act(async () => {
+            answer(text)
+            await flushPromises()
+        })
+    }
     fireEvent.click(button(container, 'Edit'))
 
+    // Nothing changes while the server has not answered
     fireEvent.click(button(container, 'Readabilize'))
-
+    await act(async () => {
+        await flushPromises()
+    })
     expect(context().getReadable.mock.calls).toEqual([[7]])
-    // The answer is not awaited: the text is the same, and already flagged as changed
-    expect(textarea(container).value).toBe('Some **bold** text')
+    expect(view()).toEqual({text: 'Some **bold** text', saveDisabled: true})
+    // The saved text again: nothing to save
+    await act(async () => {
+        answer('Some **bold** text')
+        await flushPromises()
+    })
+    expect(view()).toEqual({text: 'Some **bold** text', saveDisabled: true})
+    // No text extracted, as for an expression without URL: nothing changes
+    await extract(null)
+    expect(view()).toEqual({text: 'Some **bold** text', saveDisabled: true})
+
+    // Another text: shown, and to be saved
+    await extract('Extracted text')
+
+    expect(view()).toEqual({text: 'Extracted text', saveDisabled: false})
+})
+
+test('failed readabilize leaves content and flag', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {})
+    const {container} = render({getReadable: jest.fn(() => refuse(502))})
+    fireEvent.click(button(container, 'Edit'))
+    edit(container, 'edited text')
+
+    fireEvent.click(button(container, 'Readabilize'))
+    await act(async () => {
+        await flushPromises()
+    })
+
+    // The failure is logged; the edit stays, still to be saved
+    expect(console.error.mock.calls.map(([message, error]) => [message, error.response.status])).toEqual([
+        ['Failed to extract the readable text of expression #7', 502],
+    ])
+    expect(textarea(container).value).toBe('edited text')
     expect(button(container, 'Save').disabled).toBe(false)
 })
 
-test('quit with confirmation in read mode posts undefined (defect CLI-045)', () => {
+test('quit with confirmation in read mode posts edited content', async () => {
     const {container, context} = render()
     fireEvent.click(button(container, 'Edit'))
     edit(container, 'edited text')
@@ -351,11 +399,90 @@ test('quit with confirmation in read mode posts undefined (defect CLI-045)', () 
     press(KEY.escape)
 
     expect(window.confirm).toHaveBeenCalledWith('Would you want to save your changes before quit?')
-    expect(context().saveReadable.mock.calls).toEqual([[7, undefined]])
+    // The text that the view holds, read mode included, where the view has no text field
+    expect(context().saveReadable.mock.calls).toEqual([[7, 'edited text']])
     expect(context().getExpression.mock.calls).toEqual([[null]])
+    await act(async () => {
+        await flushPromises()
+    })
 })
 
-test('escape and arrows offer to save then navigate', () => {
+test('save lowers changed flag once the server answers, for the text it sent', async () => {
+    let answer
+    const {container, context, updateContext} = render({
+        saveReadable: jest.fn(() => new Promise(resolve => { answer = resolve })),
+    })
+    fireEvent.click(button(container, 'Edit'))
+    edit(container, 'edited text')
+
+    fireEvent.click(button(container, 'Save'))
+    // Still to be saved while the server has not answered, and typed further meanwhile
+    expect(button(container, 'Save').disabled).toBe(false)
+    edit(container, 'edited text, then more')
+    await act(async () => {
+        answer(true)
+        await flushPromises()
+    })
+
+    // The text sent is saved, the text typed since is not
+    expect(context().saveReadable.mock.calls).toEqual([[7, 'edited text']])
+    expect(button(container, 'Save').disabled).toBe(false)
+
+    fireEvent.click(button(container, 'Save'))
+    await act(async () => {
+        answer(true)
+        await flushPromises()
+    })
+
+    expect(context().saveReadable.mock.calls).toEqual([[7, 'edited text'], [7, 'edited text, then more']])
+    expect(button(container, 'Save').disabled).toBe(true)
+    // The context still holds the text loaded before: a new render of it leaves the saved text
+    updateContext({isLoadingExpressions: true})
+    expect(textarea(container).value).toBe('edited text, then more')
+})
+
+test('replies about an expression left change nothing in the next one', async () => {
+    const answer = {}
+    const {container, updateContext} = render({
+        saveReadable: jest.fn(() => new Promise(resolve => { answer.save = resolve })),
+        getReadable: jest.fn(() => new Promise(resolve => { answer.extract = resolve })),
+    })
+    fireEvent.click(button(container, 'Edit'))
+    edit(container, 'edited text')
+    fireEvent.click(button(container, 'Save'))
+    fireEvent.click(button(container, 'Readabilize'))
+
+    // Expression 8 opened before the server answers about expression 7
+    updateContext({currentExpression: {...EXPRESSION, id: 8, readable: 'Eight text'}, currentExpressionTS: 2})
+    await act(async () => {
+        answer.save(true)
+        answer.extract('Extracted text')
+        await flushPromises()
+    })
+
+    expect(textarea(container).value).toBe('Eight text')
+    expect(button(container, 'Save').disabled).toBe(true)
+})
+
+test('failed save keeps changed flag', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {})
+    const {container} = render({saveReadable: jest.fn(() => refuse(500))})
+    fireEvent.click(button(container, 'Edit'))
+    edit(container, 'edited text')
+
+    fireEvent.click(button(container, 'Save'))
+    await act(async () => {
+        await flushPromises()
+    })
+
+    expect(console.error.mock.calls.map(([message, error]) => [message, error.response.status])).toEqual([
+        ['Failed to save the readable text of expression #7', 500],
+    ])
+    expect(textarea(container).value).toBe('edited text')
+    expect(button(container, 'Save').disabled).toBe(false)
+})
+
+test('escape and arrows offer to save then navigate', async () => {
     const {container, context} = render()
     fireEvent.click(button(container, 'Edit'))
     edit(container, 'edited text')
@@ -363,8 +490,11 @@ test('escape and arrows offer to save then navigate', () => {
     // Declined: no save, the change stays flagged
     window.confirm.mockImplementationOnce(() => false)
     press(KEY.left)
-    // Accepted: the text of the editor is saved
+    // Accepted: the text of the editor is saved, once the server has answered
     press(KEY.right)
+    await act(async () => {
+        await flushPromises()
+    })
     // Nothing left to save: no question
     press(KEY.escape)
 
@@ -377,15 +507,65 @@ test('escape and arrows offer to save then navigate', () => {
     }).toEqual({saved: [[7, 'edited text']], prev: [[7, 1]], next: [[7, 1]], closed: [[null]]})
 })
 
-test('context refresh resets unsaved edit', () => {
+test('context refresh keeps unsaved edit', () => {
     const {container, updateContext} = render()
     fireEvent.click(button(container, 'Edit'))
     edit(container, 'edited text')
 
-    // Any new value of the context, here a list being loaded, renders the view again
+    // A new value of the context, here a list being loaded, then the same expression loaded again,
+    // as after tagging an excerpt
     updateContext({isLoadingExpressions: true})
+    updateContext({currentExpression: {...EXPRESSION}, currentExpressionTS: 2})
 
-    expect(textarea(container).value).toBe('Some **bold** text')
-    // The edit is lost while it is still flagged as unsaved
+    // The edit stays, still to be saved
+    expect(textarea(container).value).toBe('edited text')
     expect(button(container, 'Save').disabled).toBe(false)
+})
+
+test('media deletion keeps unsaved edit', async () => {
+    const {container, context, updateContext} = render()
+    fireEvent.click(button(container, 'Edit'))
+    edit(container, 'edited text')
+
+    fireEvent.click(container.querySelector('.carousel .fa-trash'))
+    await act(async () => {
+        await flushPromises()
+    })
+    // The expression, loaded again without its first image
+    expect(context().getExpression.mock.calls).toEqual([[7]])
+    updateContext({currentExpression: {...EXPRESSION, images: 'https://example.org/b.png'}, currentExpressionTS: 2})
+
+    expect(textarea(container).value).toBe('edited text')
+    expect(button(container, 'Save').disabled).toBe(false)
+})
+
+test('reload discards unsaved edit', () => {
+    const {container, context, updateContext} = render()
+    fireEvent.click(button(container, 'Edit'))
+    edit(container, 'edited text')
+
+    fireEvent.click(button(container, 'Reload'))
+    expect(context().getExpression.mock.calls).toEqual([[7]])
+    // The expression as the server holds it
+    updateContext({currentExpression: {...EXPRESSION, readable: 'Saved text'}, currentExpressionTS: 2})
+
+    expect(textarea(container).value).toBe('Saved text')
+    expect(button(container, 'Save').disabled).toBe(true)
+})
+
+test('another expression opened replaces unsaved edit', () => {
+    const {container, updateContext} = render()
+    fireEvent.click(button(container, 'Edit'))
+    edit(container, 'edited text')
+
+    // The user moves on to expression 8 and declines to save
+    updateContext({currentExpression: {...EXPRESSION, id: 8, readable: 'Eight text'}, currentExpressionTS: 2})
+
+    // The text of expression 8, with nothing to save
+    expect(textarea(container).value).toBe('Eight text')
+    expect(button(container, 'Save').disabled).toBe(true)
+    // An edit of expression 8 is then kept as that of expression 7 was
+    edit(container, 'edited eight')
+    updateContext({currentExpression: {...EXPRESSION, id: 8, readable: 'Eight text'}, currentExpressionTS: 3})
+    expect(textarea(container).value).toBe('edited eight')
 })

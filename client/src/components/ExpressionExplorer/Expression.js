@@ -26,30 +26,51 @@ function Expression(props) {
     const textRef = useRef()
     const tagRef = useRef()
 
+    // Le texte affiché, et celui que le serveur tient pour l'expression ouverte : la modification
+    // reste à enregistrer tant qu'ils diffèrent
     const [content, setContent] = useState(context.currentExpression.readable)
-    const [contentChanged, setContentChanged] = useState(false)
+    const [savedContent, setSavedContent] = useState(context.currentExpression.readable)
+    const contentChanged = content !== savedContent
+    // L'expression dont la vue tient le texte
+    const contentExpressionId = useRef(context.currentExpression.id)
     const [textSelection, setTextSelection] = useState()
     const [selectionStart, setSelectionStart] = useState()
     const [selectionEnd, setSelectionEnd] = useState()
     const [editMode, setEditMode] = useState(false)
 
+    // Le texte d'une expression chargée par le serveur : celui d'une autre expression ouverte
+    // remplace la modification en cours, que l'utilisateur a choisi de ne pas enregistrer ; la même
+    // expression rechargée ne l'écrase pas tant qu'elle reste à enregistrer.
     useEffect(() => {
-        setContent(context.currentExpression.readable)
+        if (context.currentExpression.id !== contentExpressionId.current || !contentChanged) {
+            contentExpressionId.current = context.currentExpression.id
+            setContent(context.currentExpression.readable)
+            setSavedContent(context.currentExpression.readable)
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [context.currentExpression])
+
+    useEffect(() => {
         setTextSelection(null)
         setSelectionStart(null)
         setSelectionEnd(null)
     }, [context, context.currentExpressionTS, context.taggedContent])
 
     /**
-     * Demande à l'utilisateur s'il souhaite sauvegarder les modifications avant de quitter la vue de l'expression.
-     * Appelle `saveReadable` si l'utilisateur confirme.
+     * Enregistre le texte lisible que la vue tient, mode lecture compris. La modification n'est
+     * tenue pour enregistrée qu'à la réponse du serveur, et pour le texte envoyé seulement ; un
+     * échec est journalisé et la laisse à enregistrer.
      */
     const saveReadable = useCallback(() => { // Enveloppé dans useCallback
-        if (textRef.current) { // Vérifier si textRef.current existe
-            context.saveReadable(context.currentExpression.id, textRef.current.value)
-            setContentChanged(false)
-        }
-    }, [context]) // Ajout de context comme dépendance
+        const expressionId = context.currentExpression.id
+        const sent = content
+        context.saveReadable(expressionId, sent).then(_ => {
+            // Rien à changer si l'utilisateur a quitté cette expression entre-temps
+            if (context.shownExpressionId() === expressionId) {
+                setSavedContent(sent)
+            }
+        }, error => console.error(`Failed to save the readable text of expression #${expressionId}`, error))
+    }, [context, content])
 
     /**
      * Demande à l'utilisateur s'il souhaite sauvegarder les modifications avant de quitter la vue de l'expression.
@@ -90,13 +111,18 @@ function Expression(props) {
     }, [context]) // Ajout de context comme dépendance
 
     /**
-     * Récupère la version "lisible" (markdown) de l'expression depuis le contexte.
-     * La vue n'attend pas la réponse : le texte extrait lui parvient par le contexte, qui
-     * remplace le texte de l'expression courante, et la modification est signalée d'emblée.
+     * Fait extraire par le serveur la version "lisible" (markdown) de l'expression et, à la
+     * réponse, l'affiche à la place du texte en cours ; elle reste à enregistrer si elle diffère du
+     * texte enregistré. Une réponse sans texte (null pour une expression sans URL) ne change rien ;
+     * un échec est journalisé et laisse le texte en place.
      */
     const getReadable = useCallback(() => { // Enveloppé dans useCallback
-        context.getReadable(context.currentExpression.id)
-        setContentChanged(true)
+        const expressionId = context.currentExpression.id
+        context.getReadable(expressionId).then(text => {
+            if (context.shownExpressionId() === expressionId && typeof text === 'string') {
+                setContent(text)
+            }
+        }, error => console.error(`Failed to extract the readable text of expression #${expressionId}`, error))
     }, [context]) // Ajout de context comme dépendance
 
 
@@ -162,15 +188,11 @@ function Expression(props) {
 
     /**
      * Gère les modifications du contenu textuel de l'expression en mode édition.
-     * Met à jour l'état local `content` et `contentChanged`.
+     * Met à jour l'état local `content`, que `contentChanged` compare au texte enregistré.
      * @param {React.ChangeEvent<HTMLTextAreaElement>} event - L'événement de changement du textarea.
      */
     const onTextChange = event => {
-        const content = event.target.value
-        setContent(content)
-
-        const textChanged = content !== context.currentExpression.readable
-        setContentChanged(textChanged)
+        setContent(event.target.value)
     }
 
     // Ajout : état pour la position du bloc de tagging
@@ -240,17 +262,18 @@ function Expression(props) {
 
     /**
      * Recharge les données de l'expression courante depuis le contexte.
-     * Réinitialise l'indicateur `contentChanged`.
+     * Abandonne la modification en cours : le texte enregistré revient, puis celui du serveur.
      */
     const reloadExpression = _ => {
+        setContent(savedContent)
         context.getExpression(context.currentExpression.id)
-        setContentChanged(false)
     }
 
     /**
      * Gère la suppression d'un média (image) associé à l'expression.
      * Appelle la fonction de suppression du contexte et, une fois la suppression aboutie, succès
-     * ou échec, recharge l'expression si elle est toujours ouverte ; un échec est journalisé.
+     * ou échec, recharge l'expression si elle est toujours ouverte, sans toucher au texte en cours
+     * de modification ; un échec est journalisé.
      * @param {MouseEvent} event - L'événement clic.
      * @param {string} image - L'URL de l'image à supprimer.
      */
@@ -261,7 +284,7 @@ function Expression(props) {
             .then(_ => {
                 // Rien à recharger si l'utilisateur a quitté cette expression entre-temps
                 if (context.shownExpressionId() === expressionId) {
-                    reloadExpression()
+                    context.getExpression(expressionId)
                 }
             })
     }

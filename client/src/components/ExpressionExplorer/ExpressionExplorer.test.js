@@ -326,3 +326,36 @@ test('media deletion answered after the view closed leaves it closed', async () 
     expect(context().currentExpression).toBeNull()
     expect(console.error).not.toHaveBeenCalled()
 })
+
+test('extracted text through the real context stays to be saved until saved', async () => {
+    const {container, context} = await openExpression({'/api/readable': () => reply(true)})
+    http.get.mockImplementation(route({...SERVER, '/api/readable': () => reply('extracted text')}))
+    const view = () => ({text: container.querySelector('textarea').value, saveDisabled: button(container, 'Save').disabled})
+
+    await act(async () => {
+        fireEvent.click(button(container, 'Readabilize'))
+        await flushPromises()
+    })
+    // The context writes the extracted text into the expression it holds; the view shows it, to save
+    expect(view()).toEqual({text: 'extracted text', saveDisabled: false})
+    // The expression loaded again from the server, which still holds the former text
+    await act(async () => {
+        context().getExpression(7)
+        await flushPromises()
+    })
+    expect(view()).toEqual({text: 'extracted text', saveDisabled: false})
+
+    await act(async () => {
+        fireEvent.click(button(container, 'Save'))
+        await flushPromises()
+    })
+    // Saved; a load of the list renders the context again and leaves the saved text
+    await act(async () => {
+        context().getExpressions(1)
+        await flushPromises()
+    })
+
+    expect(http.post).toHaveBeenLastCalledWith('/api/readable', {id: 7, content: 'extracted text'})
+    expect(view()).toEqual({text: 'extracted text', saveDisabled: true})
+    expect(console.error).not.toHaveBeenCalled()
+})

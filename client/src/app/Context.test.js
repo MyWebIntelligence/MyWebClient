@@ -891,6 +891,31 @@ test('getReadable resolves with the extracted text', async () => {
     await expect(context().getReadable(7)).resolves.toBe('extracted text')
 })
 
+test('getReadable answered after leaving the expression changes nothing', async () => {
+    let answer
+    http.get.mockImplementation(route({...engine(), '/api/readable': () => new Promise(resolve => { answer = resolve })}))
+    const {context} = renderConfigContext()
+    context().getExpression(7)
+    await flushPromises()
+
+    // Expression 8 opened before the server answers about expression 7
+    const extraction = context().getReadable(7)
+    context().getExpression(8)
+    await flushPromises()
+    answer({data: 'extracted text'})
+
+    await expect(extraction).resolves.toBe('extracted text')
+    expect(pick(context().currentExpression, ['id', 'readable'])).toEqual({id: 8, readable: 'old text'})
+
+    // The expression closed before the server answers: nothing to write into
+    const late = context().getReadable(8)
+    context().getExpression(null)
+    answer({data: 'extracted text'})
+
+    await expect(late).resolves.toBe('extracted text')
+    expect(context().currentExpression).toBeNull()
+})
+
 test('rejected request rejects the returned promise', async () => {
     const context = await connect()
     http.get.mockImplementation(route({

@@ -382,7 +382,8 @@ export class ConfigContext extends Component {
     /**
      * Fait extraire par le serveur le texte lisible de la page de l'expression (Mercury, en
      * Markdown), puis remplace par ce texte celui de l'expression courante, sans l'enregistrer :
-     * saveReadable l'enregistre. Le serveur répond null pour une expression sans URL.
+     * saveReadable l'enregistre. Le serveur répond null pour une expression sans URL. Une réponse
+     * arrivée après que l'expression a été fermée ou quittée ne change rien.
      * @param {number} expressionId - L'ID de l'expression.
      * @returns {Promise} Résolue avec le texte extrait.
      */
@@ -390,6 +391,10 @@ export class ConfigContext extends Component {
         return http.get(`/api/readable?id=${expressionId}&includeLinks=true&includeMedia=true`).then(res => {
             this.setState(state => {
                 const expression = state.currentExpression
+                // Rien à changer si l'utilisateur a fermé ou quitté cette expression entre-temps
+                if (expression === null || expression.id !== expressionId) {
+                    return null
+                }
                 expression.readable = res.data
                 return {
                     currentExpression: expression,
