@@ -293,7 +293,7 @@ export class ConfigContext extends Component {
         this.setState({isLoadingExpressions: true})
         const ids = {id: id}
         return http.post(`/api/deleteExpression`, ids).then(_ => {
-            console.log(`Loaded expression #${id}`)
+            console.log(`Deleted expression(s) #${id}`)
         })
     }
 
@@ -380,19 +380,9 @@ export class ConfigContext extends Component {
     }
 
     /**
-     * Met à jour le nombre de résultats par page.
-     * Recharge les expressions avec la nouvelle limite.
-     * @param {number} value - Le nouveau nombre de résultats par page.
-     */
-    setResultsPerPage = value => {
-        this.setState({resultsPerPage: value}, () => {
-            this.getExpressions(this.state.currentLand.id)
-        })
-    }
-
-    /**
-     * Récupère la version "lisible" (markdown converti) d'une expression.
-     * Met à jour l'état de l'expression courante avec ce contenu.
+     * Fait extraire par le serveur le texte lisible de la page de l'expression (Mercury, en
+     * Markdown), puis remplace par ce texte celui de l'expression courante, sans l'enregistrer :
+     * saveReadable l'enregistre. Le serveur répond null pour une expression sans URL.
      * @param {number} expressionId - L'ID de l'expression.
      * @returns {Promise} Résolue avec le texte extrait.
      */
@@ -441,17 +431,6 @@ export class ConfigContext extends Component {
                 this.getExpressions(this.state.currentLand.id)
             })
         }
-    }
-
-    /**
-     * Définit l'ordre de tri (ascendant ou descendant).
-     * Recharge les expressions avec le nouvel ordre.
-     * @param {number} order - L'ordre de tri (1 pour ascendant, -1 pour descendant).
-     */
-    setSortOrder = order => {
-        this.setState({sortOrder: parseInt(order)}, () => {
-            this.getExpressions(this.state.currentLand.id)
-        })
     }
 
     /**
@@ -727,11 +706,9 @@ export class ConfigContext extends Component {
             setCurrentRelevance: this.setCurrentRelevance,
             setCurrentDepth: this.setCurrentDepth,
             setCurrentPage: this.setCurrentPage,
-            setResultsPerPage: this.setResultsPerPage,
             getReadable: this.getReadable,
             saveReadable: this.saveReadable,
             setSortColumn: this.setSortColumn,
-            setSortOrder: this.setSortOrder,
             getTags: this.getTags,
             setTags: this.setTags,
             updateTag: this.updateTag,

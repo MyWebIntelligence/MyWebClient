@@ -472,6 +472,8 @@ test('deleteExpression sends ids and raises loading flag', async () => {
     // Only a load of the list lowers the flag; the deletion loads nothing
     expect(context().isLoadingExpressions).toBe(true)
     expect(http.get).not.toHaveBeenCalled()
+    // The log names a deletion, not a load
+    expect(console.log.mock.calls).toEqual([['Deleted expression(s) #3,4']])
 })
 
 test('getReadable replaces readable of current expression', async () => {

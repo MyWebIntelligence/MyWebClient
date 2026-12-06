@@ -135,8 +135,6 @@ function ExpressionExplorer() {
     }
 
     /**
-     * Supprime toutes les expressions actuellement sélectionnées dans la liste.
-     * Demande confirmation à l'utilisateur. Si confirmé, récupère les IDs des expressions
      * Génère l'indicateur de tri (flèche haut/bas) pour les en-têtes de colonnes du tableau.
      * Affiche l'indicateur et met en évidence le label si la colonne est la colonne de tri active.
      * @param {string} column - L'identifiant de tri de la colonne, que le serveur traduit.

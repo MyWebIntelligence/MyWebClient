@@ -62,7 +62,6 @@ function TagExplorer() {
                     }}
                     scaffoldBlockPxWidth={26}
                     rowHeight={36}
-                    //treeNodeRenderer={TreeRenderer}
                     nodeContentRenderer={TagRenderer}
                     generateNodeProps={({node: tag, path}) => ({
                         title: <input
