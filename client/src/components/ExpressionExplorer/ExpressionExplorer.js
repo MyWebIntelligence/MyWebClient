@@ -139,7 +139,7 @@ function ExpressionExplorer() {
      * Demande confirmation à l'utilisateur. Si confirmé, récupère les IDs des expressions
      * Génère l'indicateur de tri (flèche haut/bas) pour les en-têtes de colonnes du tableau.
      * Affiche l'indicateur et met en évidence le label si la colonne est la colonne de tri active.
-     * @param {string} column - Le nom de la colonne (identifiant technique).
+     * @param {string} column - L'identifiant de tri de la colonne, que le serveur traduit.
      * @param {string} label - Le label lisible de la colonne.
      * @returns {JSX.Element} Le label avec ou sans indicateur de tri.
      */
@@ -198,28 +198,28 @@ function ExpressionExplorer() {
                         </th>
                         <th style={{width: "75px"}} className="text-center">
                             <span onClick={_ => {
-                                context.setSortColumn('e.id')
-                            }}>{sortHint('e.id', '#')}</span>
+                                context.setSortColumn('id')
+                            }}>{sortHint('id', '#')}</span>
                         </th>
                         <th>
                             <span onClick={_ => {
-                                context.setSortColumn('e.title')
-                            }}>{sortHint('e.title', 'Title')}</span>
+                                context.setSortColumn('title')
+                            }}>{sortHint('title', 'Title')}</span>
                         </th>
                         <th className="text-center">
                             <span onClick={_ => {
-                                context.setSortColumn('d.name')
-                            }}>{sortHint('d.name', 'Domain')}</span>
+                                context.setSortColumn('domain')
+                            }}>{sortHint('domain', 'Domain')}</span>
                         </th>
                         <th style={{width: "100px"}} className="text-center">
                             <span onClick={_ => {
-                                context.setSortColumn('e.relevance')
-                            }}>{sortHint('e.relevance', 'Relevance')}</span>
+                                context.setSortColumn('relevance')
+                            }}>{sortHint('relevance', 'Relevance')}</span>
                         </th>
                         <th style={{width: "100px"}} className="text-center">
                             <span onClick={_ => {
-                                context.setSortColumn('COUNT(t.id)')
-                            }}>{sortHint('COUNT(t.id)', 'Tags')}</span>
+                                context.setSortColumn('tags')
+                            }}>{sortHint('tags', 'Tags')}</span>
                         </th>
                         <th style={{width: "40px"}}/>
                     </tr>

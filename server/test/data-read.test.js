@@ -181,19 +181,74 @@ test("GET /api/expressions answers 400 on a numeric parameter out of its rule, n
     assert.deepEqual(await ids("/api/expressions?landId=1&sortOrder=1&minRelevance=2.5&offset=0&limit=1"), [1])
 })
 
-test("GET /api/expressions sorts on each column of the whitelist", async () => {
-    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=e.id&sortOrder=1"), [1, 2, 3])
-    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=e.title&sortOrder=1"), [2, 3, 1])
-    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=e.relevance&sortOrder=1"), [3, 1, 2])
-    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=e.depth&sortOrder=1"), [1, 3, 2])
-    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=d.name&sortOrder=1"), [2, 1, 3])
-    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=e.title&sortOrder=0"), [1, 3, 2])
+test("GET /api/expressions accepts the five logical sort identifiers", async () => {
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=id&sortOrder=1"), [1, 2, 3])
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=title&sortOrder=1"), [2, 3, 1])
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=domain&sortOrder=1"), [2, 1, 3])
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=relevance&sortOrder=1"), [3, 1, 2])
+    // Tag counts 2, 1 and 0 for expressions 1, 2 and 3
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=tags&sortOrder=1"), [3, 2, 1])
+    // 0 and -1 both sort in descending order
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=title&sortOrder=0"), [1, 3, 2])
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=title&sortOrder=-1"), [1, 3, 2])
 })
 
-test("GET /api/expressions falls back silently to e.id for an unlisted sort column (defect CLI-042)", async () => {
-    // Sorted by URL the list would read 2, 3, 1: the answer is a 200 in the order of the ids.
-    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=e.url&sortOrder=1"), [1, 2, 3])
-    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=e.url&sortOrder=0"), [3, 2, 1])
+test("GET /api/expressions, /api/prev and /api/next answer 400 on an unknown sort identifier", async () => {
+    const error = badRequest("Invalid parameter: sortColumn must be one of id, title, domain, relevance, tags")
+    // A column out of the list, the SQL expressions that the interface sent until now, a depth sort
+    // that no view asks for, a name of the prototype of an object, an empty or repeated value
+    const values = ["e.url", "e.id", "e.title", "d.name", "e.relevance", "COUNT(t.id)", "e.depth", "depth",
+        "constructor", "__proto__", ""]
+    for (const value of values) {
+        const sort = `sortColumn=${encodeURIComponent(value)}`
+        assert.deepEqual(await get(`/api/expressions?landId=1&${sort}`), error, value)
+        assert.deepEqual(await get(`/api/prev?landId=1&id=2&${sort}`), error, `prev ${value}`)
+        assert.deepEqual(await get(`/api/next?landId=1&id=2&${sort}`), error, `next ${value}`)
+    }
+    assert.deepEqual(await get("/api/expressions?landId=1&sortColumn=id&sortColumn=title"), error)
+    // The bracket form, which the query parser reads as an array of a single value
+    assert.deepEqual(await get("/api/expressions?landId=1&sortColumn[]=id"), error)
+})
+
+test("GET /api/expressions, /api/prev and /api/next answer 400 on a sort order other than 1, 0 or -1", async () => {
+    const error = badRequest("Invalid parameter: sortOrder must be 1, 0 or -1")
+    // parseInt read 1abc and 1.0 as 1, an ascending sort, and any other value as a descending one
+    for (const value of ["abc", "", "2", "1abc", "1.0", "+1", "-0", "01"]) {
+        const order = `sortOrder=${encodeURIComponent(value)}`
+        assert.deepEqual(await get(`/api/expressions?landId=1&${order}`), error, value)
+        assert.deepEqual(await get(`/api/prev?landId=1&id=2&${order}`), error, `prev ${value}`)
+        assert.deepEqual(await get(`/api/next?landId=1&id=2&${order}`), error, `next ${value}`)
+    }
+    assert.deepEqual(await get("/api/expressions?landId=1&sortOrder=1&sortOrder=-1"), error)
+    // The bracket form, which the query parser reads as an array of a single value
+    assert.deepEqual(await get("/api/expressions?landId=1&sortOrder[]=1"), error)
+})
+
+test("GET /api/expressions sorts by tag count", async () => {
+    // With maxDepth=4, tag counts 2, 1, 0 and 0 for expressions 1, 2, 3 and 5: the tie between 3
+    // and 5 is broken by id, in the direction of the sort
+    assert.deepEqual(await ids("/api/expressions?landId=1&maxDepth=4&sortColumn=tags&sortOrder=1"), [3, 5, 2, 1])
+    assert.deepEqual(await ids("/api/expressions?landId=1&maxDepth=4&sortColumn=tags&sortOrder=-1"), [1, 2, 5, 3])
+    assert.deepEqual(
+        await ids("/api/expressions?landId=1&maxDepth=4&sortColumn=tags&sortOrder=-1&offset=1&limit=2"),
+        [2, 5]
+    )
+})
+
+test("GET /api/expressions and /api/next sort by the count of tagged contents, not of tags", async (t) => {
+    const db = await openDb(engineDb)
+    t.after(async () => {
+        await db.run("DELETE FROM taggedcontent WHERE id IN (4, 5)")
+        await db.close()
+    })
+    // Two more excerpts of tag 2 on expression 2: three tagged contents of a single tag, against
+    // two contents of two tags on expression 1
+    await db.run(
+        "INSERT INTO taggedcontent (id, tag_id, expression_id, text, from_char, to_char) VALUES (4, 2, 2, 'page', 8, 12), (5, 2, 2, 'Another', 0, 7)"
+    )
+
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=tags&sortOrder=1"), [3, 1, 2])
+    assert.deepEqual(await get("/api/next?landId=1&id=1&sortColumn=tags&sortOrder=1"), ok(2))
 })
 
 test("GET /api/expressions answers 400 without landId", async () => {
@@ -214,7 +269,7 @@ test("GET /api/expressions keeps the expressions at or below maxDepth", async ()
 
 test("GET /api/expressions breaks ties by descending id in a descending sort", async () => {
     // Expressions 1 and 3 share the domain site-b, which sorts after site-a.
-    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=d.name&sortOrder=0"), [3, 1, 2])
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=domain&sortOrder=0"), [3, 1, 2])
 })
 
 test("GET /api/expressions counts every tagged content of an expression in tagCount", async (t) => {
@@ -276,7 +331,7 @@ test("GET /api/prev answers the previous neighbour in the sorted list", async ()
     // Descending order of id by default: 3, 2, 1.
     assert.deepEqual(await get("/api/prev?landId=1&id=2"), ok(3))
     // Ascending order of title: 2, 3, 1.
-    assert.deepEqual(await get("/api/prev?landId=1&id=1&sortColumn=e.title&sortOrder=1"), ok(3))
+    assert.deepEqual(await get("/api/prev?landId=1&id=1&sortColumn=title&sortOrder=1"), ok(3))
 })
 
 test("GET /api/prev answers null at the head of the list", async () => {
@@ -287,7 +342,7 @@ test("GET /api/prev answers null at the head of the list", async () => {
 test("GET /api/next answers the next neighbour in the sorted list", async () => {
     assert.deepEqual(await get("/api/next?landId=1&id=2&sortOrder=1"), ok(3))
     assert.deepEqual(await get("/api/next?landId=1&id=2"), ok(1))
-    assert.deepEqual(await get("/api/next?landId=1&id=2&sortColumn=e.title&sortOrder=1"), ok(3))
+    assert.deepEqual(await get("/api/next?landId=1&id=2&sortColumn=title&sortOrder=1"), ok(3))
 })
 
 test("GET /api/prev and /api/next follow the relevance and depth filters", async () => {
@@ -299,8 +354,19 @@ test("GET /api/prev and /api/next follow the relevance and depth filters", async
 
 test("GET /api/prev and /api/next break ties by descending id in a descending sort", async () => {
     // Descending order of the domain name: 3 and 1 on site-b, then 2 on site-a.
-    assert.deepEqual(await get("/api/next?landId=1&id=3&sortColumn=d.name&sortOrder=0"), ok(1))
-    assert.deepEqual(await get("/api/prev?landId=1&id=2&sortColumn=d.name&sortOrder=0"), ok(1))
+    assert.deepEqual(await get("/api/next?landId=1&id=3&sortColumn=domain&sortOrder=0"), ok(1))
+    assert.deepEqual(await get("/api/prev?landId=1&id=2&sortColumn=domain&sortOrder=0"), ok(1))
+})
+
+test("GET /api/next follows the tag count order", async () => {
+    // Ascending tag count: 3, 2, 1
+    assert.deepEqual(await get("/api/next?landId=1&id=3&sortColumn=tags&sortOrder=1"), ok(2))
+    assert.deepEqual(await get("/api/next?landId=1&id=2&sortColumn=tags&sortOrder=1"), ok(1))
+    assert.deepEqual(await get("/api/next?landId=1&id=1&sortColumn=tags&sortOrder=1"), ok(null))
+    assert.deepEqual(await get("/api/prev?landId=1&id=2&sortColumn=tags&sortOrder=1"), ok(3))
+    // Descending, with maxDepth=4: 1, 2, 5, 3, expressions 5 and 3 tied at no tag
+    assert.deepEqual(await get("/api/next?landId=1&id=2&maxDepth=4&sortColumn=tags&sortOrder=-1"), ok(5))
+    assert.deepEqual(await get("/api/prev?landId=1&id=3&maxDepth=4&sortColumn=tags&sortOrder=-1"), ok(5))
 })
 
 test("GET /api/next keeps maxDepth 0", async () => {

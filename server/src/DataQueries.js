@@ -27,14 +27,41 @@ const placeholders = params => {
     return '?'
 }
 
+// Identifiants de tri de la liste des expressions et de leur voisinage, et l'expression SQL de
+// chacun : seule une expression de cette table entre dans la requête. « tags » trie sur le nombre
+// de contenus tagués, que les deux requêtes comptent par la même jointure.
+const SORT_COLUMNS = {
+    id: 'e.id',
+    title: 'e.title',
+    domain: 'd.name',
+    relevance: 'e.relevance',
+    tags: 'COUNT(tc.tag_id)',
+}
+
+// Ordres de tri : 1 croissant, 0 et -1 décroissant
+const SORT_ORDERS = { '1': 'ASC', '0': 'DESC', '-1': 'DESC' }
+
 /**
- * Valide et normalise une colonne de tri pour éviter les injections SQL
- * @param {string} column - Nom de la colonne
- * @returns {string} Nom de colonne validé
+ * Lit le tri d'une lecture : `sortColumn`, l'un des identifiants de SORT_COLUMNS (id sans
+ * paramètre), et `sortOrder`, 1, 0 ou -1 (décroissant sans paramètre). Une autre valeur, vide ou
+ * répétée comprise, reçoit une erreur 400 qui nomme le paramètre ; elle tombait jusqu'ici sans le
+ * dire sur le tri par identifiant, et parseInt lisait « 1abc » comme 1.
+ * @param {object} req - L'objet requête Express.
+ * @param {object} res - L'objet réponse Express, qui reçoit l'erreur 400.
+ * @returns {object|null} `{ column, order }`, l'expression SQL et le sens, ou null quand l'erreur
+ * a été envoyée.
  */
-const validateSortColumn = (column) => {
-    const allowedColumns = ['e.id', 'e.title', 'e.relevance', 'e.depth', 'd.name']; // Ajoutez d'autres colonnes valides si nécessaire
-    return allowedColumns.includes(column) ? column : 'e.id'; // Colonne par défaut sécurisée
+const readSort = (req, res) => {
+    const { sortColumn = 'id', sortOrder = '-1' } = req.query
+    if (typeof sortColumn !== 'string' || !Object.hasOwn(SORT_COLUMNS, sortColumn)) {
+        res.status(400).json({ error: `Invalid parameter: sortColumn must be one of ${Object.keys(SORT_COLUMNS).join(', ')}` })
+        return null
+    }
+    if (typeof sortOrder !== 'string' || !Object.hasOwn(SORT_ORDERS, sortOrder)) {
+        res.status(400).json({ error: 'Invalid parameter: sortOrder must be 1, 0 or -1' })
+        return null
+    }
+    return { column: SORT_COLUMNS[sortColumn], order: SORT_ORDERS[sortOrder] }
 }
 
 // Paramètres numériques des lectures : la valeur prise quand le paramètre est absent, et la forme
@@ -106,10 +133,13 @@ const getSiblingExpression = (offset, req, res) => {
     if (!filters) {
         return;
     }
+    const sort = readSort(req, res)
+    if (!sort) {
+        return;
+    }
     const params = [landId, filters.minRelevance, filters.maxDepth, id]
 
-    const column = validateSortColumn(req.query.sortColumn || 'e.id');
-    const order = parseInt(req.query.sortOrder) === 1 ? 'ASC' : 'DESC';
+    const { column, order } = sort;
     const tieBreakerOrder = order === 'ASC' ? 'ASC' : 'DESC';
     const windowOrder = `${column} ${order}, e.id ${tieBreakerOrder}`;
     const operator = offset < 0 ? '-' : '+';
@@ -120,10 +150,12 @@ const getSiblingExpression = (offset, req, res) => {
                                ROW_NUMBER() OVER (ORDER BY ${windowOrder}) AS position
                         FROM expression AS e
                                  JOIN domain AS d ON d.id = e.domain_id
+                                 LEFT JOIN taggedcontent AS tc ON tc.expression_id = e.id
                         WHERE e.land_id = ?
                           AND e.http_status = 200
                           AND e.relevance >= ?
                           AND e.depth <= ?
+                        GROUP BY e.id
                    ),
                    current AS (
                         SELECT position
@@ -331,10 +363,13 @@ const DataQueries = {
         if (!filters) {
             return;
         }
+        const sort = readSort(req, res)
+        if (!sort) {
+            return;
+        }
         const params = [landId, filters.minRelevance, filters.maxDepth, filters.offset, filters.limit]
 
-        const column = validateSortColumn(req.query.sortColumn || 'e.id');
-        const order = parseInt(req.query.sortOrder) === 1 ? 'ASC' : 'DESC';
+        const { column, order } = sort;
 
         const tieBreakerOrder = order === 'ASC' ? 'ASC' : 'DESC';
 

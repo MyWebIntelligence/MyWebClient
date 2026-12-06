@@ -64,15 +64,20 @@ test('lists expressions with page indicator', () => {
     expect(container.querySelector('h2 .badge').textContent).toBe('120')
 })
 
-test('column headers send sort identifiers (defect CLI-042)', () => {
-    const {container, context} = renderWithContext(<ExpressionExplorer/>, LISTED)
+test('column headers send logical sort identifiers', () => {
+    const {container, context, updateContext} = renderWithContext(<ExpressionExplorer/>, LISTED)
+    // The header that carries the sort hint, and the direction of its caret
+    const hinted = () => [...container.querySelectorAll('thead th > span .text-primary')]
+        .map(hint => [hint.textContent.trim(), hint.querySelector('i').className])
 
-    // #, Title, Domain, Relevance, Tags: SQL expressions, which the server checks against a list
+    // #, Title, Domain, Relevance, Tags: the identifiers that the server translates
     container.querySelectorAll('thead th > span').forEach(header => fireEvent.click(header))
 
-    expect(context().setSortColumn.mock.calls).toEqual([
-        ['e.id'], ['e.title'], ['d.name'], ['e.relevance'], ['COUNT(t.id)'],
-    ])
+    expect(context().setSortColumn.mock.calls).toEqual([['id'], ['title'], ['domain'], ['relevance'], ['tags']])
+    // The initial sort, by id in ascending order, then a descending sort by tag count
+    expect(hinted()).toEqual([['#', 'fas fa-caret-up']])
+    updateContext({sortColumn: 'tags', sortOrder: -1})
+    expect(hinted()).toEqual([['Tags', 'fas fa-caret-down']])
 })
 
 test('arrows and arrow keys change page', () => {

@@ -101,7 +101,7 @@ test('setDb connects then loads lands and first land', async () => {
     expect(gets()).toEqual([
         '/api/lands',
         '/api/land?id=1&minRelevance=0&maxDepth=2',
-        '/api/expressions?landId=1&minRelevance=0&maxDepth=2&offset=0&limit=50&sortColumn=e.id&sortOrder=1',
+        '/api/expressions?landId=1&minRelevance=0&maxDepth=2&offset=0&limit=50&sortColumn=id&sortOrder=1',
         '/api/tags?landId=1',
     ])
     expect(localStorage.getItem('dbFile')).toBe('/data/mwi.db')
@@ -267,7 +267,7 @@ test('getLand leaves bounds unset when reply has none', async () => {
         minRelevance: undefined, maxRelevance: undefined, minDepth: undefined, maxDepth: undefined, resultCount: 10,
     })
     expect(gets().slice(-2)).toEqual([
-        '/api/expressions?landId=3&minRelevance=0&maxDepth=2&offset=0&limit=50&sortColumn=e.id&sortOrder=1',
+        '/api/expressions?landId=3&minRelevance=0&maxDepth=2&offset=0&limit=50&sortColumn=id&sortOrder=1',
         '/api/tags?landId=3',
     ])
 })
@@ -286,7 +286,7 @@ test('getLand on land switch resets filters and loads expressions and tags', asy
 
     expect(gets()).toEqual([
         '/api/land?id=2&minRelevance=0&maxDepth=2',
-        '/api/expressions?landId=2&minRelevance=0&maxDepth=2&offset=0&limit=50&sortColumn=e.id&sortOrder=1',
+        '/api/expressions?landId=2&minRelevance=0&maxDepth=2&offset=0&limit=50&sortColumn=id&sortOrder=1',
         '/api/tags?landId=2',
     ])
     expect(pick(context(), [
@@ -308,7 +308,7 @@ test('getExpressions sends filters paging and sort', async () => {
     context().setCurrentDepth(1)
     // The land reply first, before the sort and the page change
     await flushPromises()
-    context().setSortColumn('e.title')
+    context().setSortColumn('title')
     context().setCurrentPage(2)
     jest.advanceTimersByTime(400)
     await flushPromises()
@@ -319,7 +319,7 @@ test('getExpressions sends filters paging and sort', async () => {
     await flushPromises()
 
     expect(gets()).toEqual([
-        '/api/expressions?landId=1&minRelevance=0&maxDepth=1&offset=50&limit=50&sortColumn=e.title&sortOrder=1',
+        '/api/expressions?landId=1&minRelevance=0&maxDepth=1&offset=50&limit=50&sortColumn=title&sortOrder=1',
     ])
     expect(pick(context(), ['expressions', 'isLoadingExpressions'])).toEqual({
         expressions: [{id: 8, title: 'eight'}],
@@ -374,7 +374,7 @@ test('getPrevExpression opens previous', async () => {
     await flushPromises()
 
     expect(gets()).toEqual([
-        '/api/prev?id=7&landId=1&minRelevance=0&maxDepth=2&sortColumn=e.id&sortOrder=1',
+        '/api/prev?id=7&landId=1&minRelevance=0&maxDepth=2&sortColumn=id&sortOrder=1',
         '/api/expression?id=6',
         '/api/taggedContent?expressionId=6',
     ])
@@ -396,7 +396,7 @@ test('getNextExpression opens next', async () => {
     await flushPromises()
 
     expect(gets()).toEqual([
-        '/api/next?id=7&landId=1&minRelevance=0&maxDepth=2&sortColumn=e.id&sortOrder=1',
+        '/api/next?id=7&landId=1&minRelevance=0&maxDepth=2&sortColumn=id&sortOrder=1',
         '/api/expression?id=8',
         '/api/taggedContent?expressionId=8',
     ])
@@ -648,7 +648,7 @@ test('setCurrentRelevance keeps page one after land reply', async () => {
     await flushPromises()
     expect(gets()).toEqual([
         '/api/land?id=1&minRelevance=5&maxDepth=2',
-        '/api/expressions?landId=1&minRelevance=5&maxDepth=2&offset=0&limit=50&sortColumn=e.id&sortOrder=1',
+        '/api/expressions?landId=1&minRelevance=5&maxDepth=2&offset=0&limit=50&sortColumn=id&sortOrder=1',
     ])
     expect(await timersLeft()).toEqual({requests: 0, timers: 0})
 })
@@ -669,7 +669,7 @@ test('setCurrentDepth resets page and reloads expressions', async () => {
     // The count, then the first page of the list, both under the new depth
     expect(gets()).toEqual([
         '/api/land?id=1&minRelevance=0&maxDepth=1',
-        '/api/expressions?landId=1&minRelevance=0&maxDepth=1&offset=0&limit=50&sortColumn=e.id&sortOrder=1',
+        '/api/expressions?landId=1&minRelevance=0&maxDepth=1&offset=0&limit=50&sortColumn=id&sortOrder=1',
     ])
     expect(pick(context(), ['currentDepth', 'currentPage'])).toEqual({currentDepth: 1, currentPage: 1})
     expect(await timersLeft()).toEqual({requests: 0, timers: 0})
@@ -685,7 +685,7 @@ test('depth zero is sent as zero', async () => {
 
     expect(gets()).toEqual([
         '/api/land?id=1&minRelevance=0&maxDepth=0',
-        '/api/expressions?landId=1&minRelevance=0&maxDepth=0&offset=0&limit=50&sortColumn=e.id&sortOrder=1',
+        '/api/expressions?landId=1&minRelevance=0&maxDepth=0&offset=0&limit=50&sortColumn=id&sortOrder=1',
     ])
     expect(await timersLeft()).toEqual({requests: 0, timers: 0})
 })
@@ -703,7 +703,7 @@ test('setCurrentPage loads expressions after 400 ms', async () => {
     jest.advanceTimersByTime(1)
     await flushPromises()
     expect(gets()).toEqual([
-        '/api/expressions?landId=1&minRelevance=0&maxDepth=2&offset=50&limit=50&sortColumn=e.id&sortOrder=1',
+        '/api/expressions?landId=1&minRelevance=0&maxDepth=2&offset=50&limit=50&sortColumn=id&sortOrder=1',
     ])
     expect(context().isLoadingExpressions).toBe(false)
     expect(await timersLeft()).toEqual({requests: 0, timers: 0})
@@ -713,22 +713,22 @@ test('setSortColumn toggles order on same column', async () => {
     const context = await connect()
     const sort = () => pick(context(), ['sortColumn', 'sortOrder'])
 
-    context().setSortColumn('e.title')
+    context().setSortColumn('title')
     await flushPromises()
-    expect(sort()).toEqual({sortColumn: 'e.title', sortOrder: 1})
+    expect(sort()).toEqual({sortColumn: 'title', sortOrder: 1})
 
-    context().setSortColumn('e.title')
+    context().setSortColumn('title')
     await flushPromises()
-    expect(sort()).toEqual({sortColumn: 'e.title', sortOrder: -1})
+    expect(sort()).toEqual({sortColumn: 'title', sortOrder: -1})
 
     // Another column keeps the order in place
-    context().setSortColumn('e.relevance')
+    context().setSortColumn('relevance')
     await flushPromises()
-    expect(sort()).toEqual({sortColumn: 'e.relevance', sortOrder: -1})
+    expect(sort()).toEqual({sortColumn: 'relevance', sortOrder: -1})
     expect(gets().map(url => pick(query(url), ['sortColumn', 'sortOrder']))).toEqual([
-        {sortColumn: 'e.title', sortOrder: '1'},
-        {sortColumn: 'e.title', sortOrder: '-1'},
-        {sortColumn: 'e.relevance', sortOrder: '-1'},
+        {sortColumn: 'title', sortOrder: '1'},
+        {sortColumn: 'title', sortOrder: '-1'},
+        {sortColumn: 'relevance', sortOrder: '-1'},
     ])
 })
 

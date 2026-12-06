@@ -51,7 +51,8 @@ export class ConfigContext extends Component {
             pageCount: 0,
             currentPage: 1,
             resultsPerPage: 50,
-            sortColumn: 'e.id',
+            // Identifiant de tri que le serveur traduit : id, title, domain, relevance ou tags
+            sortColumn: 'id',
             sortOrder: 1,
             tags: [],
             taggedContent: [],
