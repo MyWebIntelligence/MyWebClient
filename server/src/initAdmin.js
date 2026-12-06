@@ -47,9 +47,15 @@ function logPassword(pwd) {
  * Le mot de passe est soit celui fourni en argument/variable d'environnement, soit généré aléatoirement.
  * Le mot de passe est ensuite haché avant d'être stocké.
  */
-function createAdminIfNeeded() {
+async function createAdminIfNeeded() {
     // S'assurer que la connexion à admin.db est initialisée
     AdminDB.connectAdminDB() // Assure que la connexion à la DB admin est prête
+    try {
+        await AdminDB.ready() // La table users n'existe qu'une fois les migrations exécutées
+    } catch (readyErr) {
+        console.error("Erreur initialisation admin.db :", readyErr.message)
+        process.exit(1)
+    }
     AdminDB.findUser(adminUsername, async (err, user) => {
         if (user) {
             // Admin déjà existant, rien à faire

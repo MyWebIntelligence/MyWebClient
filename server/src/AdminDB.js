@@ -11,22 +11,36 @@ import { fileURLToPath } from "url" // Pour gérer les chemins avec import.meta.
 
 let adminDB // Instance unique de la base de données
 
+// Promesse tenue à la fin des migrations, rejetée si la base ne s'ouvre pas ou si une étape échoue.
+let resolveReady
+let rejectReady
+const readyPromise = new Promise((resolve, reject) => {
+    resolveReady = resolve
+    rejectReady = reject
+})
+// Un rejet que personne n'attend ne doit pas arrêter le processus : chaque erreur est déjà
+// journalisée là où elle survient.
+readyPromise.catch(() => {})
+
 /**
  * Établit une connexion à la base de données admin.db ou la crée si elle n'existe pas.
  * Active les clés étrangères (foreign keys) pour assurer l'intégrité référentielle.
- * @param {string} [dbPath="admin.db"] - Le chemin vers le fichier de la base de données.
+ * @param {string} [dbPath] - Le chemin vers le fichier de la base de données. Par défaut la variable
+ * d'environnement ADMIN_DB_PATH, lue à l'appel, sinon "admin.db" dans le répertoire courant.
  * @returns {sqlite.Database} L'instance de la base de données connectée.
  */
-const connectAdminDB = (dbPath = "admin.db") => {
+const connectAdminDB = (dbPath = process.env.ADMIN_DB_PATH || "admin.db") => {
     if (!adminDB) {
         adminDB = new sqlite.Database(dbPath, sqlite.OPEN_READWRITE | sqlite.OPEN_CREATE, (err) => {
             if (err) {
                 console.error("Erreur connexion admin.db:", err.message)
+                rejectReady(err)
             } else {
                 console.log(`Connecté à la base admin.db à ${dbPath}`)
                 adminDB.run('PRAGMA foreign_keys = ON', (fkErr) => {
                     if (fkErr) {
                         console.error("Erreur activation foreign keys:", fkErr.message)
+                        rejectReady(fkErr)
                         return
                     }
                     // Exécuter les migrations
@@ -36,13 +50,16 @@ const connectAdminDB = (dbPath = "admin.db") => {
                     fs.readFile(migrationsPath, 'utf8', (fsErr, sqlScript) => {
                         if (fsErr) {
                             console.error("Erreur lecture fichier migrations_auth.sql:", fsErr.message)
+                            rejectReady(fsErr)
                             return
                         }
                         adminDB.exec(sqlScript, (execErr) => {
                             if (execErr) {
                                 console.error("Erreur exécution migrations_auth.sql:", execErr.message)
+                                rejectReady(execErr)
                             } else {
                                 console.log("Migrations auth exécutées avec succès.")
+                                resolveReady()
                             }
                         })
                     })
@@ -52,6 +69,13 @@ const connectAdminDB = (dbPath = "admin.db") => {
     }
     return adminDB
 }
+
+/**
+ * Indique quand la base admin.db est utilisable.
+ * @returns {Promise<void>} Promesse tenue une fois les migrations exécutées, rejetée avec l'erreur
+ * d'ouverture, d'activation des clés étrangères, de lecture ou d'exécution des migrations.
+ */
+const ready = () => readyPromise
 
 /**
  * Ajoute un nouvel utilisateur à la base de données.
@@ -199,6 +223,7 @@ const resetPassword = (userId, newHash, callback) => {
 
 export default {
     connectAdminDB,
+    ready,
     addUser,
     findUser,
     findUserById,
