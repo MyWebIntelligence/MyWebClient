@@ -554,6 +554,29 @@ test('updateTag posts then reloads tags', async () => {
     expect(gets()).toEqual(['/api/tags?landId=1'])
 })
 
+test('updateTag skips unsaved tag', async () => {
+    const context = await connect()
+    acceptPosts('/api/updateTag')
+
+    // A tag just added to the tree, which the server has not saved yet: it has no id
+    await context().updateTag({name: 'New tag', color: '#ff0000', children: []})
+    await context().updateTag({id: null, name: 'New tag', color: '#ff0000', children: []})
+
+    expect(http.post).not.toHaveBeenCalled()
+    expect(http.get).not.toHaveBeenCalled()
+})
+
+test('land tagged content is read without opening the panel', async () => {
+    const context = await connect()
+    http.get.mockImplementation(route(engine()))
+
+    await expect(context().readTaggedContent({landId: 1})).resolves.toEqual(TAGGED)
+
+    expect(gets()).toEqual(['/api/taggedContent?landId=1'])
+    // The panel of the tagged contents of the land stays closed
+    expect(context().allTaggedContent).toBeNull()
+})
+
 test('deleteTaggedContent reloads expression or land list', async () => {
     const context = await connect()
     context().getExpression(7)
@@ -762,6 +785,7 @@ test('every http operation returns a promise', async () => {
         updateTag: () => context().updateTag({id: 2, name: 'renamed', color: '#00ff00'}),
         getTaggedContent: () => context().getTaggedContent({expressionId: 7}),
         getAllTaggedContent: () => context().getAllTaggedContent({landId: 1}),
+        readTaggedContent: () => context().readTaggedContent({landId: 1}),
         deleteTaggedContent: () => context().deleteTaggedContent(9),
         tagContent: () => context().tagContent(2, 7, 'some text', 4, 13),
         updateTagContent: () => context().updateTagContent(11, 2, 'new text'),
@@ -774,7 +798,7 @@ test('every http operation returns a promise', async () => {
     expect(Object.keys(sending).sort()).toEqual([...REQUEST_FUNCTIONS].sort())
     expect(isPromise(sending)).toEqual(allTrue(sending))
     // One request each
-    expect(http.get.mock.calls.length + http.post.mock.calls.length).toBe(19)
+    expect(http.get.mock.calls.length + http.post.mock.calls.length).toBe(20)
 
     // Without a request to send, the promise is already resolved
     http.get.mockClear()

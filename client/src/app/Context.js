@@ -509,10 +509,14 @@ export class ConfigContext extends Component {
 
     /**
      * Met à jour les informations d'un tag spécifique (nom, couleur).
-     * Recharge la liste des tags après la mise à jour.
+     * Recharge la liste des tags après la mise à jour. Un tag que le serveur n'a pas encore
+     * enregistré n'a pas d'identifiant : rien n'est envoyé, le serveur le refuserait (400).
      * @param {object} tag - L'objet tag contenant id, name, et color.
      */
     updateTag = tag => {
+        if (tag.id === undefined || tag.id === null) {
+            return Promise.resolve()
+        }
         return http.post('/api/updateTag', {
             id: tag.id,
             name: tag.name,
@@ -557,6 +561,16 @@ export class ConfigContext extends Component {
                 this.setState({allTaggedContent: res.data, allTaggedContentTS: this.ts()})
             })
         }
+    }
+
+    /**
+     * Lit des contenus taggés (ex: ceux d'un land, pour les compter) sans les afficher : ni
+     * `taggedContent` ni `allTaggedContent` ne changent.
+     * @param {object} params - Objet de paramètres pour la requête API (ex: {landId: 1}).
+     * @returns {Promise<Array>} Résolue avec la liste des contenus taggés.
+     */
+    readTaggedContent = params => {
+        return http.get(`/api/taggedContent?${qs.stringify(params)}`).then(res => res.data)
     }
 
     /**
@@ -719,6 +733,7 @@ export class ConfigContext extends Component {
             updateTag: this.updateTag,
             getTaggedContent: this.getTaggedContent,
             getAllTaggedContent: this.getAllTaggedContent,
+            readTaggedContent: this.readTaggedContent,
             tagContent: this.tagContent,
             updateTagContent: this.updateTagContent,
             flatTags: this.flatTags,

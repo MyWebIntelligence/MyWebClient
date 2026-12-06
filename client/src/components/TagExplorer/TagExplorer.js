@@ -9,6 +9,7 @@ import React, {useContext, useEffect, useState} from 'react'
 import {Context} from "../../app/Context"
 import SortableTree, {addNodeUnderParent, removeNodeAtPath, changeNodeAtPath} from 'react-sortable-tree'
 import TagRenderer from "./TagRenderer"
+import {removeTag, withColor} from "./tagActions"
 import './TagExplorer.css'
 import {Button, Modal, OverlayTrigger, Tooltip} from "react-bootstrap"
 import {SketchPicker} from 'react-color'
@@ -27,6 +28,8 @@ function TagExplorer() {
     const getNodeKey = ({treeIndex}) => treeIndex // Fonction pour obtenir la clé d'un nœud
     const newTag = {name: 'New tag', color: defaultColor, children: []} // Modèle pour un nouveau tag
     const [currentTag, setCurrentTag] = useState(null); // Tag actuellement sélectionné pour le changement de couleur
+    // Couleur choisie dans la modale : le tag de l'arbre n'est pas modifié en place
+    const [pickedColor, setPickedColor] = useState(defaultColor)
     const [showModal, setShowModal] = useState(false) // État pour afficher/cacher la modale de sélection de couleur
 
     /**
@@ -103,13 +106,17 @@ function TagExplorer() {
                             }>
                                 <button className="TagExplorer-nodeControl"
                                         onClick={() => {
-                                            if (window.confirm("Are you sure to delete this tag?")) {
-                                                context.setTags(removeNodeAtPath({
+                                            // La question dit combien de contenus tagués partent avec le tag
+                                            removeTag(
+                                                tag,
+                                                () => context.readTaggedContent({landId: context.currentLand.id}),
+                                                message => window.confirm(message),
+                                                () => context.setTags(removeNodeAtPath({
                                                     treeData: treeData,
                                                     path,
                                                     getNodeKey,
                                                 }))
-                                            }
+                                            ).catch(error => console.error(`Failed to delete tag #${tag.id}`, error))
                                         }}>
                                     <i className="fas fa-minus-circle"/>
                                 </button>
@@ -117,6 +124,7 @@ function TagExplorer() {
 
                             <button className="TagExplorer-nodeControl" onClick={_ => {
                                 setCurrentTag(tag);
+                                setPickedColor(tag.color || defaultColor)
                                 setShowModal(true)
                             }}>
                                 <i className="fas fa-tint" style={{color: tag.color}}/>
@@ -134,9 +142,12 @@ function TagExplorer() {
 
             <Modal.Body>
                 <div className="d-flex justify-content-center">
-                    <SketchPicker color={currentTag !== null ? currentTag.color : defaultColor}
-                                  onChange={(color) => currentTag.color = color.hex}
-                                  onChangeComplete={() => context.updateTag(currentTag)}/>
+                    {/* La couleur part dans une copie du tag ; updateTag n'envoie rien pour un tag
+                        que le serveur n'a pas encore enregistré */}
+                    <SketchPicker color={pickedColor}
+                                  onChange={color => setPickedColor(color.hex)}
+                                  onChangeComplete={color => context.updateTag(withColor(currentTag, color.hex))
+                                      .catch(error => console.error(`Failed to update tag #${currentTag.id}`, error))}/>
                 </div>
             </Modal.Body>
 
