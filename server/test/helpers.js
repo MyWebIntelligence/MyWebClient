@@ -25,6 +25,7 @@ let copies = 0
 let users = 0
 let started = false
 const tokens = new Map() // role -> promise of the token of the account authed() seeded for it
+let selected // file name of the database connectFreshDb() connected last, named by authed()
 
 const tempRoot = () => {
     if (!root) {
@@ -88,10 +89,12 @@ const buildTemplate = async () => {
 
 /**
  * Creates a fresh engine database: a copy of a template built once from schema.sql and seed.sql.
- * @returns {Promise<string>} Path of the copy.
+ * @param {string} [directory] - Directory of the copy, which must exist: DATA_ROOT of startApp()
+ * for a database the server may open; the temporary directory of the test process by default.
+ * @returns {Promise<string>} Path of the copy, whose file name is unique in the test process.
  */
-export const createEngineDb = async () => {
-    const file = path.join(tempRoot(), `engine-${++copies}.db`)
+export const createEngineDb = async (directory = tempRoot()) => {
+    const file = path.join(directory, `engine-${++copies}.db`)
     template ??= buildTemplate()
     fs.copyFileSync(await template, file)
     return file
@@ -120,6 +123,7 @@ export const startApp = async ({ adminDbPath = path.join(tempRoot(), "admin.db")
     delete process.env.RESEND_API_KEY // no real e-mail leaves the suite
     delete process.env.NODE_ENV // static files always come from client/public
     delete process.env.MAX_UPLOAD_SIZE_MB // the default upload limit applies
+    delete process.env.DB_BUSY_TIMEOUT_MS // the default wait on a locked database applies
     // Should ADMIN_DB_PATH ever stop being read, the default admin.db lands in a temporary
     // directory of its own: not in the directory the suite was launched from, and not at
     // adminDbPath either, so that the tests reading the accounts database still fail.
@@ -205,25 +209,34 @@ export const login = async (app, user) => {
 /**
  * Authorization header of a token issued by login() to an account of the given role. The account
  * is seeded on the first call for that role, and its token serves every later call: one login per
- * role and per test file.
+ * role and per test file. Once connectFreshDb() has connected a database, the X-MWI-Database
+ * header names it too, read at each call: the database of the current test.
  * @param {object} app - What startApp() returned.
  * @param {string} [role] - "admin" by default, or "user".
- * @returns {Promise<object>} { Authorization: "Bearer <token>" }
+ * @returns {Promise<object>} { Authorization: "Bearer <token>" }, and "X-MWI-Database".
  */
 export const authed = async (app, role = "admin") => {
     if (!tokens.has(role)) tokens.set(role, seedUser(app, { role }).then(user => login(app, user)))
-    return { Authorization: `Bearer ${await tokens.get(role)}` }
+    const headers = { Authorization: `Bearer ${await tokens.get(role)}` }
+    if (selected) headers["X-MWI-Database"] = selected
+    return headers
 }
 
 /**
- * Connects the application to a fresh copy of the engine database, with the token of authed().
+ * Connects the application to a fresh copy of the engine database, placed directly under
+ * DATA_ROOT and designated by its file name, with the token of authed().
  * @param {object} app - What startApp() returned.
- * @returns {Promise<string>} Path of the database the server now reads and writes.
+ * @returns {Promise<string>} Path of the database, which later calls of authed() name.
  */
 export const connectFreshDb = async (app) => {
-    const file = await createEngineDb()
-    const response = await app.request(`/api/connect?db=${encodeURIComponent(file)}`, { headers: await authed(app) })
+    const file = await createEngineDb(app.dataRoot)
+    const response = await app.request("/api/connect", {
+        method: "POST",
+        json: { db: path.basename(file) },
+        headers: await authed(app)
+    })
     assert.equal(await response.json(), true, "the server did not connect to the fresh database")
+    selected = path.basename(file)
     return file
 }
 

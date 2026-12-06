@@ -5,51 +5,12 @@
 // "expressions", "domaines", "tags", contenu taggué, et médias.
 // Les fonctions de cet objet sont généralement exposées comme des points de terminaison API.
 
-import sqlite from "sqlite3"
 import Mercury from "@postlight/mercury-parser" // Utilisé pour extraire le contenu "lisible" d'URLs
+import { openDatabase } from "./databases.js"
 
-let db // Instance unique de la base de données principale
-
-/**
- * Certains dumps récents de MyWebIntelligencePython créent un index
- * `idx_media_dimensions` avec une racine invalide pour la version de SQLite
- * embarquée par `sqlite3` côté Node. Cela se traduit par l'erreur
- * `SQLITE_CORRUPT: malformed database schema (idx_media_dimensions) - invalid rootpage`
- * dès la première requête (ex: SELECT sur `land`).
- *
- * Pour garantir la compatibilité, on reconstruit systématiquement cet index
- * après la connexion afin de s'assurer qu'il est cohérent avec la librairie
- * utilisée côté serveur.
- *
- * L'opération est idempotente et n'échoue pas si l'index n'existe pas encore.
- * @returns {Promise<void>} Résolue une fois la normalisation terminée
- */
-const ensureMediaIndexCompatibility = () => new Promise(resolve => {
-    if (!db) {
-        resolve()
-        return
-    }
-
-    db.serialize(() => {
-        db.run('DROP INDEX IF EXISTS idx_media_dimensions', dropErr => {
-            if (dropErr) {
-                console.warn('Unable to drop idx_media_dimensions:', dropErr.message)
-            }
-
-            db.run(
-                'CREATE INDEX IF NOT EXISTS idx_media_dimensions ON media(width, height)',
-                createErr => {
-                    if (createErr) {
-                        console.warn('Unable to recreate idx_media_dimensions:', createErr.message)
-                    } else {
-                        console.log('Media dimension index verified for compatibility')
-                    }
-                    resolve()
-                }
-            )
-        })
-    })
-})
+// La base de chaque requête est `req.db`, posée par le middleware selectDatabase de databases.js
+// d'après l'en-tête X-MWI-Database : la connexion de la base que la requête nomme, partagée par
+// les seules requêtes qui nomment la même base.
 
 /**
  * Génère une chaîne de placeholders SQL (?) pour les requêtes préparées,
@@ -82,6 +43,7 @@ const validateSortColumn = (column) => {
  * @param {object} res - L'objet réponse Express.
  */
 const getSiblingExpression = (offset, req, res) => {
+    const db = req.db
     // Validation des paramètres requis
     if (!req.query.id || !req.query.landId) {
         console.error("Missing required parameters for getSiblingExpression: id or landId");
@@ -147,14 +109,13 @@ const getSiblingExpression = (offset, req, res) => {
     })
 }
 
+// Réponse d'une écriture que SQLite refuse : 503 quand la base est restée verrouillée par un autre
+// processus au-delà du délai d'attente (DB_BUSY_TIMEOUT_MS), 500 sinon. Le corps ne change pas.
+const sendDbError = (res, err, error) => {
+    res.status(err.code === 'SQLITE_BUSY' ? 503 : 500).json({ error, details: err.message });
+};
+
 const dbCheck = (res, callback) => {
-    if (!db) {
-        console.error("Database not connected. Call /api/connect first.");
-        if (res && typeof res.status === 'function') {
-            res.status(503).json({ error: "Database not connected. Please connect first via /api/connect." });
-        }
-        return false;
-    }
     try {
         return callback();
     } catch (error) {
@@ -168,30 +129,26 @@ const dbCheck = (res, callback) => {
 
 const DataQueries = {
     /**
-     * API Route: /api/connect
-     * Établit une connexion à la base de données SQLite spécifiée par le chemin dans `req.query.db`.
-     * Active les clés étrangères.
-     * @param {object} req - L'objet requête Express. `req.query.db` doit contenir le chemin du fichier DB.
-     * @param {object} res - L'objet réponse Express. Retourne `true` si la connexion est réussie, `false` sinon.
+     * API Route: POST /api/connect
+     * Ouvre, par le registre de databases.js, la base désignée par `req.body.db` : un nom de
+     * fichier .db, ou un chemin absolu situé directement sous DATA_ROOT. La base est contrôlée
+     * (intégrité, tables land et expression) et ouverte clés étrangères actives.
+     * @param {object} req - L'objet requête Express. `req.body.db` désigne la base.
+     * @param {object} res - L'objet réponse Express. Retourne `true` si la base s'ouvre ; sinon
+     * `{ error }` avec le statut 400 (désignation), 403 (hors DATA_ROOT), 404 (base absente),
+     * 422 (fichier qui n'est pas une base du moteur lisible), 503 (base occupée) ou 500.
      */
     connect: (req, res) => {
-        if (!req.query.db) {
+        if (!req.body.db) {
             console.error("Missing db path for connect");
             res.status(400).json({ error: "Missing required parameter: db" });
             return;
         }
-        const normPath = (filename) => filename.replace(/\\/g, '/') // Normalise les chemins pour Windows
-        db = new sqlite.Database(normPath(req.query.db), sqlite.OPEN_READWRITE, (err) => {
-            if (err) {
-                console.error("Database connection error:", err.message);
-                res.json(false); // Ne pas envoyer de statut 500 ici, le client gère `false`
-            } else {
-                db.run('PRAGMA foreign_keys = ON'); // Active le support des clés étrangères
-                ensureMediaIndexCompatibility().then(() => {
-                    console.log(`Connected to ${req.query.db}`);
-                    res.json(true);
-                })
-            }
+        openDatabase(req.body.db).then(() => {
+            console.log(`Connected to ${req.body.db}`);
+            res.json(true);
+        }, (err) => {
+            res.status(err.status).json({ error: err.message });
         })
     },
 
@@ -202,6 +159,7 @@ const DataQueries = {
      * @param {object} res - L'objet réponse Express. Retourne un tableau d'objets land [{id, name}].
      */
     getLands: (req, res) => dbCheck(res, () => {
+        const db = req.db
         const sql = `SELECT id, name FROM land`;
         db.all(sql, (err, rows) => {
             if (err) {
@@ -222,6 +180,7 @@ const DataQueries = {
      * @param {object} res - L'objet réponse Express. Retourne un objet land détaillé ou `false` en cas d'erreur.
      */
     getLand: (req, res) => dbCheck(res, () => {
+        const db = req.db
         if (!req.query.id) {
             console.error("Missing id for getLand");
             res.status(400).json({ error: "Missing required parameter: id" });
@@ -273,6 +232,7 @@ const DataQueries = {
      * @param {object} res - L'objet réponse Express. Retourne un tableau d'objets expression.
      */
     getExpressions: (req, res) => dbCheck(res, () => {
+        const db = req.db
         if (!req.query.landId) {
             console.error("Missing landId for getExpressions");
             res.status(400).json({ error: "Missing required parameter: landId" });
@@ -336,6 +296,7 @@ const DataQueries = {
      * @param {object} res - L'objet réponse Express. Retourne un objet domaine détaillé ou `null` en cas d'erreur.
      */
     getDomain: (req, res) => dbCheck(res, () => {
+        const db = req.db
         if (!req.query.id) {
             console.error("Missing id for getDomain");
             res.status(400).json({ error: "Missing required parameter: id" });
@@ -376,6 +337,7 @@ const DataQueries = {
      * @param {object} res - L'objet réponse Express. Retourne un objet expression détaillé ou `null` en cas d'erreur.
      */
     getExpression: (req, res) => dbCheck(res, () => {
+        const db = req.db
         if (!req.query.id) {
             console.error("Missing id for getExpression");
             res.status(400).json({ error: "Missing required parameter: id" });
@@ -429,6 +391,7 @@ const DataQueries = {
     }),
 
     getReadable: (req, res) => dbCheck(res, () => {
+        const db = req.db
         if (!req.query.id) {
             console.error("Missing id for getReadable");
             res.status(400).json({ error: "Missing required parameter: id" });
@@ -469,6 +432,7 @@ const DataQueries = {
     }),
 
     saveReadable: (req, res) => dbCheck(res, () => {
+        const db = req.db
         if (!req.body.id || req.body.content === undefined) {
             console.error("Missing id or content for saveReadable");
             res.status(400).json({ error: "Missing required parameters: id and content" });
@@ -488,7 +452,7 @@ const DataQueries = {
                 function(err) { 
                     if (err) {
                         console.error(`Error : ${err.message} on processing readable #${expressionId}`);
-                        res.status(500).json({ error: "Database error in saveReadable", details: err.message });
+                        sendDbError(res, err, "Database error in saveReadable");
                     } else if (this.changes === 0) {
                         console.warn(`No rows updated for saveReadable on expression #${expressionId}. It might not exist.`);
                         res.status(404).json({ error: `Expression with id ${expressionId} not found for saving readable content.` });
@@ -507,6 +471,7 @@ const DataQueries = {
     }),
 
     deleteExpression: (req, res) => dbCheck(res, () => {
+        const db = req.db
         if (!req.body.id) {
             console.error("Missing id for deleteExpression");
             res.status(400).json({ error: "Missing required parameter: id" });
@@ -541,6 +506,7 @@ const DataQueries = {
     }),
 
     getTags: (req, res) => dbCheck(res, () => {
+        const db = req.db
         if (!req.query.landId) {
             console.error("Missing landId for getTags");
             res.status(400).json({ error: "Missing required parameter: landId" });
@@ -593,6 +559,7 @@ const DataQueries = {
     }),
 
     setTags: (req, res) => dbCheck(res, () => {
+        const db = req.db
         if (!req.body.landId || !req.body.tags) {
             console.error("Missing landId or tags for setTags");
             res.status(400).json({ error: "Missing required parameters: landId and tags" });
@@ -669,7 +636,7 @@ const DataQueries = {
                     if (commitErr) {
                         console.error("Error committing setTags transaction:", commitErr.message);
                         db.run("ROLLBACK"); 
-                        res.status(500).json({ error: "Database error committing tags", details: commitErr.message });
+                        sendDbError(res, commitErr, "Database error committing tags");
                     } else {
                         res.json(true);
                     }
@@ -679,6 +646,7 @@ const DataQueries = {
     }),
 
     updateTag: (req, res) => dbCheck(res, () => {
+        const db = req.db
         if (!req.body.id || req.body.name === undefined || req.body.color === undefined) { 
             console.error("Missing parameters for updateTag");
             res.status(400).json({ error: "Missing required parameters: id, name, and color" });
@@ -695,7 +663,7 @@ const DataQueries = {
         db.run(sql, [req.body.name, req.body.color, tagId], function(err) {
             if (err) {
                 console.error("Error in updateTag query:", err.message);
-                res.status(500).json({ error: "Database error in updateTag", details: err.message });
+                sendDbError(res, err, "Database error in updateTag");
             } else if (this.changes === 0) {
                 console.warn(`No tag found with id ${tagId} to update.`);
                 res.status(404).json({ error: `Tag with id ${tagId} not found.` });
@@ -707,6 +675,7 @@ const DataQueries = {
     }),
 
     getTaggedContent: (req, res) => dbCheck(res, () => {
+        const db = req.db
         let sql, params = [];
         let hasKeyParam = false;
 
@@ -753,6 +722,7 @@ const DataQueries = {
     }),
 
     deleteTaggedContent: (req, res) => dbCheck(res, () => {
+        const db = req.db
         if (!req.body.id) {
             console.error("Missing id for deleteTaggedContent");
             res.status(400).json({ error: "Missing required parameter: id" });
@@ -769,7 +739,7 @@ const DataQueries = {
         db.run(sql, [taggedContentId], function(err) {
             if (err) {
                 console.error("Error in deleteTaggedContent query:", err.message);
-                res.status(500).json({ error: "Database error in deleteTaggedContent", details: err.message });
+                sendDbError(res, err, "Database error in deleteTaggedContent");
             } else if (this.changes === 0) {
                 console.warn(`No taggedContent found with id ${taggedContentId} to delete.`);
                 res.status(404).json({ error: `TaggedContent with id ${taggedContentId} not found.` });
@@ -781,6 +751,7 @@ const DataQueries = {
     }),
 
     setTaggedContent: (req, res) => dbCheck(res, () => {
+        const db = req.db
         const { tagId, expressionId, text, start, end } = req.body;
         if (tagId === undefined || expressionId === undefined || text === undefined || start === undefined || end === undefined) {
             console.error("Missing parameters for setTaggedContent:", req.body);
@@ -802,7 +773,7 @@ const DataQueries = {
         db.run(sql, [pTagId, pExpressionId, text, pStart, pEnd], function(err) { 
             if (err) {
                 console.error("Error in setTaggedContent query:", err.message);
-                res.status(500).json({ error: "Database error in setTaggedContent", details: err.message });
+                sendDbError(res, err, "Database error in setTaggedContent");
             } else {
                 res.status(201).json({ id: this.lastID, message: "Tagged content created successfully" });
             }
@@ -810,6 +781,7 @@ const DataQueries = {
     }),
 
     updateTagContent: (req, res) => dbCheck(res, () => {
+        const db = req.db
         const { contentId, tagId, text } = req.body;
         if (contentId === undefined || tagId === undefined || text === undefined) {
             console.error("Missing parameters for updateTagContent:", req.body);
@@ -829,7 +801,7 @@ const DataQueries = {
         db.run(sql, [pTagId, text, pContentId], function(err) {
             if (err) {
                 console.error("Error in updateTagContent query:", err.message);
-                res.status(500).json({ error: "Database error in updateTagContent", details: err.message });
+                sendDbError(res, err, "Database error in updateTagContent");
             } else if (this.changes === 0) {
                 console.warn(`No taggedContent found with id ${pContentId} to update.`);
                 res.status(404).json({ error: `TaggedContent with id ${pContentId} not found.` });
@@ -841,6 +813,7 @@ const DataQueries = {
     }),
 
     deleteMedia: (req, res) => dbCheck(res, () => {
+        const db = req.db
         if (!req.body.url || !req.body.expressionId) {
             console.error("Missing url or expressionId for deleteMedia:", req.body);
             res.status(400).json({ error: "Missing required parameters: url and expressionId" });
@@ -856,7 +829,7 @@ const DataQueries = {
         db.run('DELETE FROM media WHERE url = ? AND expression_id = ?', [req.body.url, expressionId], function(err) {
             if (err) {
                 console.error("Error in deleteMedia query:", err.message);
-                res.status(500).json({ error: "Database error in deleteMedia", details: err.message });
+                sendDbError(res, err, "Database error in deleteMedia");
             } else if (this.changes === 0) {
                 console.warn(`No media found with url ${req.body.url} for expression ${expressionId} to delete.`);
                 res.status(404).json({ error: `Media not found for deletion.` });

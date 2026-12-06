@@ -1020,10 +1020,14 @@ test("GET /api/db/download serves a write the server has just committed to a dat
     const setup = await openDb(file)
     assert.deepEqual(await setup.all("PRAGMA journal_mode = WAL"), [{ journal_mode: "wal" }])
     await setup.close()
-    const connected = await app.request(`/api/connect?db=${encodeURIComponent(file)}`, { headers: bearer() })
+    const connected = await app.request("/api/connect", { method: "POST", json: { db: file }, headers: bearer() })
     assert.equal(await connected.json(), true)
     const marker = "annotation saved through the server, a moment before the download"
-    const saved = await app.request("/api/readable", { method: "POST", json: { id: 1, content: marker }, headers: bearer() })
+    const saved = await app.request("/api/readable", {
+        method: "POST",
+        json: { id: 1, content: marker },
+        headers: { ...bearer(), "X-MWI-Database": path.basename(file) }
+    })
     assert.equal(await saved.json(), true)
     // The write is committed and waits in the -wal file: the main file does not hold it yet.
     const source = fs.readFileSync(file)

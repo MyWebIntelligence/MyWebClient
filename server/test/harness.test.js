@@ -39,7 +39,7 @@ test("builds a temporary engine database from the DDL file", async (t) => {
     const tables = await db.all("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
     assert.deepEqual(tables.map(row => row.name), engineTables)
     assert.equal(await count(db, "sqlite_master", "type = 'index' AND sql IS NOT NULL"), 42)
-    // The engine does not create this index: the server adds it when it connects.
+    // The fixture schema has no such index, and the server no longer adds it when it connects.
     assert.equal(await count(db, "sqlite_master", "name = 'idx_media_dimensions'"), 0)
 
     for (const [table, rows] of Object.entries(seedRows)) {
@@ -91,8 +91,8 @@ test("starts the application on a loopback port", async (t) => {
     const token = await login(app, user)
     const me = await app.request("/api/auth/me", { headers: { Authorization: `Bearer ${token}` } })
     assert.equal((await me.json()).username, user.username)
-    // No engine database is connected yet.
-    assert.equal((await app.request("/api/lands", { headers: { Authorization: `Bearer ${token}` } })).status, 503)
+    // No engine database is named yet.
+    assert.equal((await app.request("/api/lands", { headers: { Authorization: `Bearer ${token}` } })).status, 400)
 
     // The server writes the access log without waiting for it before it answers.
     const accounts = await openDb(app.adminDbPath)

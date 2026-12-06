@@ -17,6 +17,7 @@ import multer from 'multer' // Pour l'upload de fichiers
 import sqlite from 'sqlite3' // Pour l'instantané des bases téléchargées
 import DataQueries from './DataQueries.js' // Ajout de .js
 import authRoutes, { verifyToken } from './authRoutes.js'
+import { dataRoot, positiveInteger, selectDatabase } from './databases.js'
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename); // Récupère le nom du répertoire courant
@@ -55,113 +56,116 @@ const dataRouter = express.Router();
 // d'authentification : les 18 routes de données, /api/connect, les routes de transfert (qui ont
 // aussi leur garde) et tout chemin inconnu sous /api exigent un jeton. Le statique et les pages
 // hors /api restent publics.
+// Chaque route de données passe ensuite par selectDatabase, posé route par route : la base
+// qu'elle lit ou écrit est celle que nomme l'en-tête X-MWI-Database de la requête. Un chemin sans
+// route garde ainsi le 404 du repli.
 dataRouter.use(requireAuth)
 
 // Route pour récupérer la liste des "lands"
-dataRouter.get('/lands', (req, res) => {
+dataRouter.get('/lands', selectDatabase, (req, res) => {
     console.log(`Getting lands`)
     DataQueries.getLands(req, res)
 })
 
 // Route pour récupérer les détails d'un "land" spécifique
-dataRouter.get('/land', (req, res) => {
+dataRouter.get('/land', selectDatabase, (req, res) => {
     console.log(`Getting land #${req.query.id}`)
     DataQueries.getLand(req, res)
 })
 
 // Route pour récupérer les expressions d'un "land" (avec filtres, tri, pagination)
-dataRouter.get('/expressions', (req, res) => {
+dataRouter.get('/expressions', selectDatabase, (req, res) => {
     console.log(`Getting expressions for land #${req.query.landId}`)
     DataQueries.getExpressions(req, res)
 })
 
 // Route pour récupérer les détails d'un domaine
-dataRouter.get('/domain', (req, res) => {
+dataRouter.get('/domain', selectDatabase, (req, res) => {
     console.log(`Getting domain #${req.query.id}`)
     DataQueries.getDomain(req, res)
 })
 
 // Route pour récupérer les détails d'une expression
-dataRouter.get('/expression', (req, res) => {
+dataRouter.get('/expression', selectDatabase, (req, res) => {
     console.log(`Getting expression #${req.query.id}`)
     DataQueries.getExpression(req, res)
 })
 
 // Route pour supprimer une ou plusieurs expressions, réservée au rôle admin. En POST, identifiants
 // dans le corps : une URL lue en base ne peut plus déclencher une suppression.
-dataRouter.post('/deleteExpression', requireRole('admin'), (req, res) => {
+dataRouter.post('/deleteExpression', requireRole('admin'), selectDatabase, (req, res) => {
     console.log(`Deleting expression #${req.body.id}`)
     DataQueries.deleteExpression(req, res)
 })
 
 // Route pour obtenir l'expression précédente
-dataRouter.get('/prev', (req, res) => {
+dataRouter.get('/prev', selectDatabase, (req, res) => {
     console.log(`Getting prev expression #${req.query.id}`)
     DataQueries.getPrevExpression(req, res)
 })
 
 // Route pour obtenir l'expression suivante
-dataRouter.get('/next', (req, res) => {
+dataRouter.get('/next', selectDatabase, (req, res) => {
     console.log(`Getting next expression #${req.query.id}`)
     DataQueries.getNextExpression(req, res)
 })
 
 // Route pour obtenir le contenu "lisible" (Markdown) d'une expression
-dataRouter.get('/readable', (req, res) => {
+dataRouter.get('/readable', selectDatabase, (req, res) => {
     console.log(`Getting readable for expression #${req.query.id}`)
     DataQueries.getReadable(req, res)
 })
 
 // Route pour sauvegarder le contenu "lisible" (Markdown) d'une expression
-dataRouter.post('/readable', (req, res) => {
+dataRouter.post('/readable', selectDatabase, (req, res) => {
     console.log(`Setting readable for expression #${req.body.id}`)
     DataQueries.saveReadable(req, res)
 })
 
 // Route pour récupérer les tags d'un "land"
-dataRouter.get('/tags', (req, res) => {
+dataRouter.get('/tags', selectDatabase, (req, res) => {
     console.log(`Getting tags for land #${req.query.landId}`)
     DataQueries.getTags(req, res)
 })
 
 // Route pour sauvegarder/mettre à jour la structure des tags d'un "land"
-dataRouter.post('/tags', (req, res) => {
+dataRouter.post('/tags', selectDatabase, (req, res) => {
     console.log(`Setting tags`)
     DataQueries.setTags(req, res)
 })
 
 // Route pour mettre à jour un tag spécifique
-dataRouter.post('/updateTag', (req, res) => {
+dataRouter.post('/updateTag', selectDatabase, (req, res) => {
     console.log(`Updating tag`)
     DataQueries.updateTag(req, res)
 })
 
 // Route pour récupérer le contenu taggué (pour un land ou une expression, avec filtre optionnel)
-dataRouter.get('/taggedContent', (req, res) => {
+dataRouter.get('/taggedContent', selectDatabase, (req, res) => {
     console.log(`Getting tagged content for #${req.query.landId || req.query.expressionId}`)
     DataQueries.getTaggedContent(req, res)
 })
 
 // Route pour supprimer une instance de contenu taggué, en POST, identifiant dans le corps
-dataRouter.post('/deleteTaggedContent', (req, res) => {
+dataRouter.post('/deleteTaggedContent', selectDatabase, (req, res) => {
     console.log(`Deleting tagged content #${req.body.id}`)
     DataQueries.deleteTaggedContent(req, res)
 })
 
 // Route pour créer une nouvelle instance de contenu taggué
-dataRouter.post('/tagContent', (req, res) => {
+dataRouter.post('/tagContent', selectDatabase, (req, res) => {
     console.log(`Saving tagged content`)
     DataQueries.setTaggedContent(req, res)
 })
 
 // Route pour mettre à jour une instance de contenu taggué
-dataRouter.post('/updateTagContent', (req, res) => {
+dataRouter.post('/updateTagContent', selectDatabase, (req, res) => {
     console.log(`Editing tagged content`)
     DataQueries.updateTagContent(req, res)
 })
 
 // Route pour supprimer un média associé à une expression
-dataRouter.post('/deleteMedia', (req, res) => {
+dataRouter.post('/deleteMedia', selectDatabase, (req, res) => {
     console.log(`Deleting media ${req.url}`)
     DataQueries.deleteMedia(req, res)
 })
@@ -170,10 +174,11 @@ dataRouter.post('/deleteMedia', (req, res) => {
 // Monter les routes de données
 app.use('/api', dataRouter);
 
-// Route pour établir la connexion à la base de données principale. Sa propre garde ne dépend pas
-// de l'ordre de montage du routeur de données.
-app.get('/api/connect', requireAuth, (req, res) => {
-    console.log(`Connecting to ${req.query.db}`)
+// Route pour établir la connexion à une base du moteur, désignée dans le corps et située sous
+// DATA_ROOT. En POST : une URL lue en base ne peut plus déclencher une connexion. Sa propre garde
+// ne dépend pas de l'ordre de montage du routeur de données.
+app.post('/api/connect', requireAuth, (req, res) => {
+    console.log(`Connecting to ${req.body.db}`)
     DataQueries.connect(req, res) // La fonction connect dans DataQueries se chargera de répondre
 })
 
@@ -181,28 +186,16 @@ app.get('/api/connect', requireAuth, (req, res) => {
 // Routes Upload/Download de bases de données
 // ============================================
 
-const DATA_ROOT = process.env.DATA_ROOT || '/data'
+// Lu une fois, à l'import : le transfert reste sur le dossier de son démarrage
+const DATA_ROOT = dataRoot()
 const DEFAULT_MAX_SIZE_MB = 1100
 const DEFAULT_IDLE_TIMEOUT_S = 120
 // Plus long délai qu'une minuterie de Node accepte, 2147483647 ms, en secondes entières : au-delà,
 // Node le ramène à cette valeur et émet un avertissement à chaque téléchargement
 const MAX_IDLE_TIMEOUT_S = 2147483
 
-// Règle commune aux réglages numériques du transfert : un entier strictement positif, qui ne
-// dépasse pas `max` quand le réglage en a un ; toute autre valeur laisse la valeur par défaut et
-// s'écrit dans le journal.
+// Les réglages numériques suivent la règle commune de positiveInteger (databases.js).
 // Lue par parseInt, une valeur non numérique donnait NaN : le fichier envoyé était rangé vide.
-const positiveInteger = (name, value, fallback, max = Infinity) => {
-    const raw = (value || '').trim()
-    if (/^\d+$/.test(raw) && Number(raw) > 0 && Number.isSafeInteger(Number(raw)) && Number(raw) <= max) {
-        return Number(raw)
-    }
-    if (raw !== '') {
-        const bound = max === Infinity ? '' : `, ${max} au plus`
-        console.error(`${name} n'est pas un entier strictement positif${bound} (${JSON.stringify(raw)}) : la valeur par défaut de ${fallback} s'applique`)
-    }
-    return fallback
-}
 
 // Taille maximale d'un envoi, en octets, lue à chaque envoi
 const maxUploadBytes = () =>

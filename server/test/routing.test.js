@@ -1,9 +1,8 @@
 // File: server/test/routing.test.js
-// Characterization of the routing: the token guard on the 18 routes of the data router, the
-// unconnected state, /api/connect, and the two fallbacks that sit outside the routes. Each test
-// freezes what the server answers today, defects included, and a test that freezes a defect
-// names its finding. The order matters: the server keeps its engine connection in a module
-// variable, so the test of the unconnected state comes before the first call to /api/connect.
+// Characterization of the routing: the token guard on the 18 routes of the data router, a request
+// that names no database, /api/connect, and the two fallbacks that sit outside the routes. Each
+// test freezes what the server answers today, defects included, and a test that freezes a defect
+// names its finding.
 
 import test, { before, after } from "node:test"
 import assert from "node:assert/strict"
@@ -14,7 +13,7 @@ import jwt from "jsonwebtoken"
 import { authed, createEngineDb, openDb, startApp } from "./helpers.js"
 
 const indexHtml = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "client", "public", "index.html")
-const notConnected = { error: "Database not connected. Please connect first via /api/connect." }
+const noDatabase = { error: "Aucune base désignée : en-tête X-MWI-Database absent" }
 
 // One well-formed call per route of the data router.
 const dataRoutes = [
@@ -50,7 +49,7 @@ after(async () => {
 
 const answer = async (response) => ({ status: response.status, body: await response.json() })
 
-const connect = async (file) => app.request(`/api/connect?db=${encodeURIComponent(file)}`, { headers: await authed(app) })
+const connect = async (db) => app.request("/api/connect", { method: "POST", json: { db }, headers: await authed(app) })
 
 // Every route of the data router asks for a token: without one, the guard answers before the
 // handler, connected or not.
@@ -73,52 +72,93 @@ test("GET /api/lands answers 401 for an expired or malformed token", async () =>
     }
 })
 
-// Past the guard, the only refusal is the missing connection. Before the first call to
-// /api/connect: once a connection fails, reads go unanswered.
-test("GET /api/lands answers 503 with a token before any connection", async () => {
+// Past the guard, a request of the data router names its database in X-MWI-Database.
+test("GET /api/lands answers 400 when no database is named", async () => {
     const response = await app.request("/api/lands", { headers: await authed(app) })
-    assert.deepEqual(await answer(response), { status: 503, body: notConnected })
+    assert.deepEqual(await answer(response), { status: 400, body: noDatabase })
 })
 
-test("GET /api/connect answers 401 without a token", async () => {
-    const response = await app.request("/api/connect")
+test("POST /api/connect answers 401 without a token", async () => {
+    const response = await app.request("/api/connect", { method: "POST", json: { db: "engine.db" } })
     assert.deepEqual(await answer(response), { status: 401, body: { error: "Non authentifié" } })
 })
 
-test("GET /api/connect answers 400 without db", async () => {
-    const response = await app.request("/api/connect", { headers: await authed(app) })
+test("POST /api/connect answers 400 without db", async () => {
+    const response = await app.request("/api/connect", { method: "POST", json: {}, headers: await authed(app) })
     assert.deepEqual(await answer(response), { status: 400, body: { error: "Missing required parameter: db" } })
 })
 
-test("GET /api/connect answers false for a missing file and leaves the next read unanswered (defect CLI-005)", async () => {
-    const response = await connect(path.join(app.root, "missing.db"))
-    assert.deepEqual(await answer(response), { status: 200, body: false })
-    // The server replaced its connection before knowing whether the file opens: the read is
-    // queued on a database that never opened and gets no answer, not even the 503 of the
-    // unconnected state.
-    const headers = await authed(app)
-    await assert.rejects(app.request("/api/lands", { headers, signal: AbortSignal.timeout(1000) }), { name: "TimeoutError" })
+test("POST /api/connect answers true for an engine database under DATA_ROOT", async () => {
+    const file = await createEngineDb(app.dataRoot)
+    // By its file name, or by its absolute path directly under DATA_ROOT.
+    assert.deepEqual(await answer(await connect(path.basename(file))), { status: 200, body: true })
+    assert.deepEqual(await answer(await connect(file)), { status: 200, body: true })
 })
 
-test("GET /api/connect answers true for any existing writable file, without confinement (defect CLI-004)", async () => {
-    // Neither a database nor a file under DATA_ROOT.
-    const file = path.join(app.root, "notes.txt")
-    fs.writeFileSync(file, "This file is not a database.\n")
-    const response = await connect(file)
-    assert.deepEqual(await answer(response), { status: 200, body: true })
+test("POST /api/connect answers 404 for a missing database and leaves later reads working", async () => {
+    const file = await createEngineDb(app.dataRoot)
+    assert.deepEqual(await answer(await connect(path.basename(file))), { status: 200, body: true })
+
+    const response = await connect("missing.db")
+    assert.deepEqual(await answer(response), { status: 404, body: { error: "Base introuvable" } })
+    // A refused connection replaces nothing: the next read is answered (defect CLI-005 fixed).
+    const headers = { ...(await authed(app)), "X-MWI-Database": path.basename(file) }
+    const lands = await app.request("/api/lands", { headers })
+    assert.deepEqual(await answer(lands), { status: 200, body: [{ id: 1, name: "alpha" }, { id: 2, name: "beta" }] })
 })
 
-test("GET /api/connect creates idx_media_dimensions in the connected database (defect CLI-006)", async (t) => {
-    const file = await createEngineDb()
+test("POST /api/connect answers 403 outside DATA_ROOT", async () => {
+    // An engine database that would open, and a text file, both next to DATA_ROOT: confinement
+    // comes before any other check (defect CLI-004 fixed).
+    const database = path.join(app.root, "outside.db")
+    fs.copyFileSync(await createEngineDb(), database)
+    const text = path.join(app.root, "notes.txt")
+    fs.writeFileSync(text, "This file is not a database.\n")
+    const refused = { status: 403, body: { error: "Base hors du dossier de données" } }
+
+    for (const db of [database, text, `..${path.sep}outside.db`]) {
+        assert.deepEqual(await answer(await connect(db)), refused, db)
+    }
+})
+
+test("POST /api/connect answers 422 for a file that is not an engine database", async () => {
+    fs.writeFileSync(path.join(app.dataRoot, "notes.db"), "This file is not a database.\n")
+    // An empty file is an empty database to SQLite; this one gets a land table and nothing else.
+    fs.writeFileSync(path.join(app.dataRoot, "other-schema.db"), "")
+    const other = await openDb(path.join(app.dataRoot, "other-schema.db"))
+    await other.run("CREATE TABLE land (id INTEGER PRIMARY KEY)")
+    await other.close()
+
+    assert.deepEqual(await answer(await connect("notes.db")), {
+        status: 422,
+        body: { error: "Le fichier n'est pas une base SQLite lisible" }
+    })
+    assert.deepEqual(await answer(await connect("other-schema.db")), {
+        status: 422,
+        body: { error: "Le fichier n'est pas une base du moteur : tables land et expression absentes" }
+    })
+})
+
+test("GET /api/connect answers 404 and opens nothing", async () => {
+    const file = await createEngineDb(app.dataRoot)
+    const response = await app.request(`/api/connect?db=${encodeURIComponent(path.basename(file))}`, { headers: await authed(app) })
+    // The text of the API fallback: no handler of the route has run.
+    assert.equal(response.status, 404)
+    assert.equal(await response.text(), "API route not found")
+})
+
+test("POST /api/connect leaves sqlite_master unchanged", async (t) => {
+    const file = await createEngineDb(app.dataRoot)
     const db = await openDb(file)
     t.after(() => db.close())
-    const index = () => db.all("SELECT sql FROM sqlite_master WHERE name = 'idx_media_dimensions'")
-    assert.deepEqual(await index(), [])
+    const schema = () => db.all("SELECT type, name, tbl_name, rootpage, sql FROM sqlite_master ORDER BY type, name")
+    const before = await schema()
+    assert.deepEqual(before.filter(entry => entry.name === "idx_media_dimensions"), [])
 
     const response = await connect(file)
     assert.deepEqual(await answer(response), { status: 200, body: true })
-    // Connecting writes to the schema of the database it opens.
-    assert.deepEqual(await index(), [{ sql: "CREATE INDEX idx_media_dimensions ON media(width, height)" }])
+    // Connecting writes nothing to the schema of the database it opens (defect CLI-006 fixed).
+    assert.deepEqual(await schema(), before)
 })
 
 test("unknown API path answers 401 without a token", async () => {
