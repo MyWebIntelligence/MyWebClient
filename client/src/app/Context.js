@@ -5,7 +5,7 @@
 // Toutes les opérations de récupération et de modification de données transitent par ce contexte.
 
 import React, {Component} from 'react'
-import axios from 'axios'
+import http from './http'
 import qs from 'qs'
 import {delay} from "./Util"
 
@@ -73,9 +73,9 @@ export class ConfigContext extends Component {
 
         if (dbPath) {
             localStorage.setItem('dbFile', dbPath.toString())
-            axios.get('/api/connect?db=' + encodeURI(dbPath)).then(res => {
+            http.get('/api/connect?db=' + encodeURI(dbPath)).then(res => {
                 if (res.data === true) {
-                    axios.get(`/api/lands`).then(res => {
+                    http.get(`/api/lands`).then(res => {
                         this.setState({
                             connecting: false,
                             lands: res.data,
@@ -141,7 +141,7 @@ export class ConfigContext extends Component {
                 maxDepth: depth,
             }
 
-            axios.get(`/api/land?${qs.stringify(params)}`).then(res => {
+            http.get(`/api/land?${qs.stringify(params)}`).then(res => {
                 console.log(`Loaded land #${id}`)
                 this.setState({
                     currentDomain: null,
@@ -187,7 +187,7 @@ export class ConfigContext extends Component {
             sortColumn: this.state.sortColumn,
             sortOrder: this.state.sortOrder,
         }
-        axios.get(`/api/expressions?${qs.stringify(params)}`).then(res => {
+        http.get(`/api/expressions?${qs.stringify(params)}`).then(res => {
             console.log(`Loaded expressions from land #${landId}`)
             this.setState({
                 isLoadingExpressions: false,
@@ -205,7 +205,7 @@ export class ConfigContext extends Component {
         if (id === null) {
             this.setState({currentDomain: null})
         } else {
-            axios.get(`/api/domain?id=${id}`).then(res => {
+            http.get(`/api/domain?id=${id}`).then(res => {
                 console.log(`Loaded domain #${id}`)
                 this.setState({currentDomain: res.data, currentDomainTS: this.ts()})
             })
@@ -224,7 +224,7 @@ export class ConfigContext extends Component {
                 taggedContent: []
             })
         } else {
-            axios.get(`/api/expression?id=${id}`).then(res => {
+            http.get(`/api/expression?id=${id}`).then(res => {
                 console.log(`Loaded expression #${id}`)
                 this.setState({currentExpression: res.data, currentExpressionTS: this.ts()})
                 this.getTaggedContent({expressionId: id})
@@ -240,7 +240,7 @@ export class ConfigContext extends Component {
     deleteExpression = id => {
         this.setState({isLoadingExpressions: true})
         const ids = {id: id}
-        axios.get(`/api/deleteExpression?${qs.stringify(ids, {encode: false, arrayFormat: 'brackets'})}`).then(_ => {
+        http.get(`/api/deleteExpression?${qs.stringify(ids, {encode: false, arrayFormat: 'brackets'})}`).then(_ => {
             console.log(`Loaded expression #${id}`)
         })
     }
@@ -259,7 +259,7 @@ export class ConfigContext extends Component {
             sortColumn: this.state.sortColumn,
             sortOrder: this.state.sortOrder,
         }
-        axios.get(`/api/prev?${qs.stringify(params)}`).then(res => {
+        http.get(`/api/prev?${qs.stringify(params)}`).then(res => {
             if (res.data !== null) {
                 console.log(`Prev expression is #${res.data}`)
             }
@@ -281,7 +281,7 @@ export class ConfigContext extends Component {
             sortColumn: this.state.sortColumn,
             sortOrder: this.state.sortOrder,
         }
-        axios.get(`/api/next?${qs.stringify(params)}`).then(res => {
+        http.get(`/api/next?${qs.stringify(params)}`).then(res => {
             if (res.data !== null) {
                 console.log(`Next expression is #${res.data}`)
             }
@@ -343,7 +343,7 @@ export class ConfigContext extends Component {
      * @param {number} expressionId - L'ID de l'expression.
      */
     getReadable = expressionId => {
-        axios.get(`/api/readable?id=${expressionId}&includeLinks=true&includeMedia=true`).then(res => {
+        http.get(`/api/readable?id=${expressionId}&includeLinks=true&includeMedia=true`).then(res => {
             this.setState(state => {
                 const expression = state.currentExpression
                 expression.readable = res.data
@@ -362,7 +362,7 @@ export class ConfigContext extends Component {
      * @param {string} content - Le contenu markdown à sauvegarder.
      */
     saveReadable = (expressionId, content) => {
-        axios.post(`/api/readable`, {
+        http.post(`/api/readable`, {
             id: expressionId,
             content: content
         }).then(res => res.data)
@@ -408,7 +408,7 @@ export class ConfigContext extends Component {
         if (landId === null) {
             this.setState({tags: []})
         } else {
-            axios.get(`/api/tags?${qs.stringify({landId: landId})}`).then(res => {
+            http.get(`/api/tags?${qs.stringify({landId: landId})}`).then(res => {
                 console.log(`Loaded tags from land #${landId}`)
                 this.setState({tags: res.data})
             })
@@ -449,7 +449,7 @@ export class ConfigContext extends Component {
         }
 
         if (tagsHaveChanged(this.state.tags, tags, 0)) {
-            axios.post(`/api/tags`, {
+            http.post(`/api/tags`, {
                 landId: this.state.currentLand.id,
                 tags: tags
             }).then(_ => {
@@ -470,7 +470,7 @@ export class ConfigContext extends Component {
      * @param {object} tag - L'objet tag contenant id, name, et color.
      */
     updateTag = tag => {
-        axios.post('/api/updateTag', {
+        http.post('/api/updateTag', {
             id: tag.id,
             name: tag.name,
             color: tag.color,
@@ -491,7 +491,7 @@ export class ConfigContext extends Component {
             this.setState({taggedContent: []})
         } else {
             const param = qs.stringify(params)
-            axios.get(`/api/taggedContent?${param}`).then(res => {
+            http.get(`/api/taggedContent?${param}`).then(res => {
                 console.log(`Loaded tagged content for ${param}`)
                 this.setState({taggedContent: res.data})
             })
@@ -508,7 +508,7 @@ export class ConfigContext extends Component {
             this.setState({allTaggedContent: null})
         } else {
             const param = qs.stringify(params)
-            axios.get(`/api/taggedContent?${param}`).then(res => {
+            http.get(`/api/taggedContent?${param}`).then(res => {
                 console.log(`Loaded tagged content for ${param}`)
                 this.setState({allTaggedContent: res.data, allTaggedContentTS: this.ts()})
             })
@@ -522,7 +522,7 @@ export class ConfigContext extends Component {
      * @param {boolean} [reloadAll=false] - Si vrai, recharge tout le contenu taggé du "land".
      */
     deleteTaggedContent = (taggedContentId, reloadAll = false) => {
-        axios.get(`/api/deleteTaggedContent?id=${taggedContentId}`).then(_ => {
+        http.get(`/api/deleteTaggedContent?id=${taggedContentId}`).then(_ => {
             if (reloadAll === true) {
                 this.getAllTaggedContent({landId: this.state.currentLand.id})
             } else {
@@ -569,7 +569,7 @@ export class ConfigContext extends Component {
      * @param {number} end - L'index de fin de la sélection.
      */
     tagContent = (tagId, expressionId, text, start, end) => {
-        axios.post('/api/tagContent', {
+        http.post('/api/tagContent', {
             tagId: tagId,
             expressionId: expressionId,
             text: text,
@@ -596,7 +596,7 @@ export class ConfigContext extends Component {
      * @param {boolean} [reloadAll=false] - Si vrai, recharge tout le contenu taggé du "land".
      */
     updateTagContent = (contentId, tagId, text, reloadAll = false) => {
-        axios.post('/api/updateTagContent', {
+        http.post('/api/updateTagContent', {
             contentId: contentId,
             tagId: tagId,
             text: text,
@@ -630,7 +630,7 @@ export class ConfigContext extends Component {
      * @param {string} image - L'URL du média à supprimer.
      */
     deleteMedia = (image) => {
-        axios.post('/api/deleteMedia', {
+        http.post('/api/deleteMedia', {
             expressionId: this.state.currentExpression.id,
             url: image,
         }).then(res => {

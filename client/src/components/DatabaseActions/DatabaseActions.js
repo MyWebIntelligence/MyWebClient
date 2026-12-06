@@ -5,7 +5,7 @@
 
 import React, { useState, useContext, useRef } from 'react'
 import { Context } from '../../app/Context'
-import axios from 'axios'
+import http from '../../app/http'
 
 function DatabaseActions() {
     const context = useContext(Context)
@@ -37,12 +37,10 @@ function DatabaseActions() {
 
         const formData = new FormData()
         formData.append('dbFile', file)
-        const token = localStorage.getItem('auth_token')
 
         try {
-            const res = await axios.post('/api/db/upload', formData, {
+            const res = await http.post('/api/db/upload', formData, {
                 headers: {
-                    'Authorization': `Bearer ${token}`,
                     'Content-Type': 'multipart/form-data'
                 },
                 onUploadProgress: (e) => {
@@ -74,12 +72,10 @@ function DatabaseActions() {
         }
 
         setDownloading(true)
-        const token = localStorage.getItem('auth_token')
 
         try {
-            const res = await axios.get('/api/db/download', {
+            const res = await http.get('/api/db/download', {
                 params: { path: dbPath },
-                headers: { 'Authorization': `Bearer ${token}` },
                 responseType: 'blob'
             })
 
