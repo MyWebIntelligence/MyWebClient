@@ -28,16 +28,24 @@ Docker Compose se charge d'orchestrer le client et le serveur dans un même cont
    cd MyWebClient
    ```
 
-2. **Créez un fichier `.env` à la racine du projet** (ou exportez ces variables dans votre terminal). Il indique à Docker Compose où trouver votre base `mwi.db` et permet d'override les options :
+2. **Créez un fichier `.env` à la racine du projet** à partir du modèle `.env.example` (ou exportez ces variables dans votre terminal). Il indique à Docker Compose où trouver votre base `mwi.db`, porte le secret des sessions et permet d'override les options :
+   ```bash
+   cp .env.example .env
+   ```
    ```bash
    # .env
    MWI_DATA_PATH=/chemin/vers/vos/donnees/mywi   # Doit contenir mwi.db
+   JWT_SECRET=                                   # Obligatoire : secret des sessions, à générer vous-même
    ADMIN_PASSWORD=                               # Optionnel : mot de passe admin initial
    RESEND_API_KEY=                               # Optionnel : clef Resend pour l'emailing
    MWI_CLIENT_PORT=3000                          # Optionnel : port HTTP exposé côté client
    MWI_SERVER_PORT=5001                          # Optionnel : port de l'API Node.js
    ```
    > ⚠️ Le champ le plus important est `MWI_DATA_PATH`, qui doit pointer vers le dossier hébergeant `mwi.db` (généré par MyWebIntelligencePython). À l'intérieur du conteneur, la base est accessible via `/data/mwi.db`.
+
+   > `JWT_SECRET` est obligatoire avec Docker Compose. Tant qu'elle est absente ou vide, les commandes `docker compose` de ce projet (`build`, `up`, `down`, `exec`, `cp`, `logs`) s'arrêtent sur l'erreur `required variable JWT_SECRET is missing a value`. Générez une valeur longue et aléatoire, par exemple avec `openssl rand -hex 32`, et ne la publiez jamais. Changer ce secret invalide les sessions ouvertes : chaque utilisateur doit se reconnecter. Toutes les variables sont décrites dans la section [Variables d'environnement](#variables-denvironnement).
+   >
+   > Tant que `.dockerignore` n'exclut pas `.env`, ce fichier est copié dans l'image au build (`COPY . .`) : ne publiez pas une image construite avec votre `.env`.
 
 3. **Construisez l'image :**
    ```bash
@@ -114,6 +122,48 @@ Une fois que tout est installé (avec l'option 2) :
     ```
     Cela va démarrer à la fois le serveur API et le client ReactJS.
 3.  Ouvrez votre navigateur web et allez à l'adresse `http://localhost:3000`.
+
+Le serveur API se lance aussi seul, directement avec `node` :
+
+```bash
+node server/src/initAdmin.js
+node server/src/start.js
+```
+
+La première commande crée le compte `admin` s'il n'existe pas encore ; la seconde démarre le serveur API sur le port `5001` (ou sur celui de la variable `PORT`). Les deux lisent le fichier `.env` du dossier depuis lequel elles sont lancées. C'est aussi dans ce dossier que sont créés `admin.db` (sauf si `ADMIN_DB_PATH` indique un autre chemin) et `admin_password.txt`.
+
+### Variables d'environnement
+
+Le fichier `.env.example` liste toutes les variables, sans valeur. Copiez-le en `.env` et ne renseignez que celles dont vous avez besoin : une variable laissée vide garde sa valeur par défaut. Le fichier `.env` contient des secrets, il ne se partage pas et ne s'ajoute jamais à git.
+
+| Variable | Rôle | Valeur par défaut | Obligatoire |
+|---|---|---|---|
+| `JWT_SECRET` | Secret qui signe les jetons de session. | Aucune avec Docker Compose. Hors Docker, une valeur de repli lisible dans le code source. | Oui avec Docker Compose. Hors Docker, à définir dès que le serveur est joignable par d'autres que vous. |
+| `ADMIN_EMAIL` | Adresse e-mail du compte `admin` créé au premier lancement. | `admin@mywebclient.local` | Non |
+| `ADMIN_PASSWORD` | Mot de passe du compte `admin` à sa création. | Mot de passe aléatoire, affiché dans la console et écrit dans `admin_password.txt` | Non |
+| `ADMIN_DB_PATH` | Chemin du fichier de la base des comptes. Les fichiers Compose ne la déclarent pas : avec Docker Compose, laissez-la vide. Le fichier `admin_password.txt` s'écrit toujours dans le dossier de lancement, quel que soit ce chemin : il y remplace celui d'une autre base de comptes. | `admin.db` dans le dossier de lancement | Non |
+| `DATA_ROOT` | Dossier, qui doit déjà exister, où le serveur range les bases envoyées par le bouton Upload et d'où il sert les téléchargements. Avec Docker Compose, gardez la valeur par défaut : `/data` est le point de montage de `MWI_DATA_PATH`. | `/data` | Non |
+| `MAX_UPLOAD_SIZE_MB` | Taille maximale d'une base envoyée, en mégaoctets. | `1100` | Non |
+| `RESEND_API_KEY` | Clé de l'API Resend, pour les e-mails de récupération de mot de passe. Lue dans `.env` par `node server/src/start.js` comme par `yarn server` : dès qu'elle est définie, la récupération envoie réellement un e-mail. | Aucune : la récupération par e-mail répond par une erreur 501 | Non |
+| `PORT` | Port d'écoute du serveur API. Avec Docker Compose, gardez la valeur par défaut : les fichiers Compose publient le port 5001 du conteneur. | `5001` | Non |
+| `NODE_ENV` | Avec la valeur `production`, le serveur sert l'interface compilée (`client/build`) ; sinon il sert `client/public`. Les fichiers Compose la fixent eux-mêmes. | Non définie | Non |
+| `MWI_DATA_PATH` | Docker Compose seulement : dossier de votre machine monté sur `/data`, qui doit contenir `mwi.db`. | `./data` | Non |
+| `MWI_CLIENT_PORT` | Docker Compose seulement (`docker-compose.yml`) : port de votre machine pour l'interface. | `3000` | Non |
+| `MWI_SERVER_PORT` | Docker Compose seulement : port de votre machine pour le serveur API. | `5001` | Non |
+
+### Lancer les tests
+
+Les tests du serveur utilisent le lanceur de tests intégré à Node.js (version 20 ou suivante), sans dépendance supplémentaire :
+
+```bash
+yarn test
+```
+
+Ils travaillent sur des bases temporaires, créées dans le dossier temporaire du système, et démarrent le serveur sur l'adresse locale `127.0.0.1`. Un seul fichier, `server/test/launch.test.js`, lance le vrai point d'entrée, qui écoute sur toutes les interfaces le temps du test. Les tests de l'interface se lancent à part :
+
+```bash
+CI=true yarn --cwd client test
+```
 
 ## Authentification : Votre Compte Administrateur Initial
 
