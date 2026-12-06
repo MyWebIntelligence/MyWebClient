@@ -45,7 +45,7 @@ Docker Compose se charge d'orchestrer le client et le serveur dans un même cont
 
    > `JWT_SECRET` est obligatoire avec Docker Compose. Tant qu'elle est absente ou vide, les commandes `docker compose` de ce projet (`build`, `up`, `down`, `exec`, `cp`, `logs`) s'arrêtent sur l'erreur `required variable JWT_SECRET is missing a value`. Générez une valeur longue et aléatoire, par exemple avec `openssl rand -hex 32`, et ne la publiez jamais. Changer ce secret invalide les sessions ouvertes : chaque utilisateur doit se reconnecter. Toutes les variables sont décrites dans la section [Variables d'environnement](#variables-denvironnement).
    >
-   > Tant que `.dockerignore` n'exclut pas `.env`, ce fichier est copié dans l'image au build (`COPY . .`) : ne publiez pas une image construite avec votre `.env`.
+   > Sont exclus du contexte de build (`.dockerignore`), où qu'ils se trouvent dans le projet : les fichiers `.env` et `.env.*` (sauf le modèle `.env.example`), les bases SQLite (`*.db`, `*.sqlite` et leurs fichiers annexes) et `admin_password.txt` ; et, à la racine, les dossiers `data` et `Data`, `.Rhistory` et les journaux `*.log`. Ils n'entrent pas dans les images construites depuis ce dossier.
 
 3. **Construisez l'image :**
    ```bash
@@ -142,14 +142,37 @@ Le fichier `.env.example` liste toutes les variables, sans valeur. Copiez-le en 
 | `ADMIN_EMAIL` | Adresse e-mail du compte `admin` créé au premier lancement. | `admin@mywebclient.local` | Non |
 | `ADMIN_PASSWORD` | Mot de passe du compte `admin` à sa création. | Mot de passe aléatoire, affiché dans la console et écrit dans `admin_password.txt` | Non |
 | `ADMIN_DB_PATH` | Chemin du fichier de la base des comptes. Les fichiers Compose ne la déclarent pas : avec Docker Compose, laissez-la vide. Le fichier `admin_password.txt` s'écrit toujours dans le dossier de lancement, quel que soit ce chemin : il y remplace celui d'une autre base de comptes. | `admin.db` dans le dossier de lancement | Non |
-| `DATA_ROOT` | Dossier, qui doit déjà exister, où le serveur range les bases envoyées par le bouton Upload et d'où il sert les téléchargements. Avec Docker Compose, gardez la valeur par défaut : `/data` est le point de montage de `MWI_DATA_PATH`. | `/data` | Non |
-| `MAX_UPLOAD_SIZE_MB` | Taille maximale d'une base envoyée, en mégaoctets. | `1100` | Non |
+| `DATA_ROOT` | Dossier où le serveur range les bases envoyées par le bouton Upload et d'où il sert les téléchargements. S'il manque, il est créé au premier envoi. Avec Docker Compose, gardez la valeur par défaut : `/data` est le point de montage de `MWI_DATA_PATH`. | `/data` | Non |
+| `MAX_UPLOAD_SIZE_MB` | Taille maximale d'une base envoyée, en mégaoctets : un entier strictement positif. Toute autre valeur est signalée dans le journal du serveur et laisse la valeur par défaut. | `1100` | Non |
+| `DOWNLOAD_IDLE_TIMEOUT_S` | Délai d'inactivité d'un téléchargement, en secondes : un entier strictement positif, `2147483` au plus (la plus longue durée qu'une minuterie de Node.js accepte, un peu moins de 25 jours). Quand le client ne lit plus rien pendant ce délai, le serveur ferme la connexion, au plus tard au bout du double. Toute autre valeur est signalée dans le journal du serveur et laisse la valeur par défaut. | `120` | Non |
 | `RESEND_API_KEY` | Clé de l'API Resend, pour les e-mails de récupération de mot de passe. Lue dans `.env` par `node server/src/start.js` comme par `yarn server` : dès qu'elle est définie, la récupération envoie réellement un e-mail. | Aucune : la récupération par e-mail répond par une erreur 501 | Non |
 | `PORT` | Port d'écoute du serveur API. Avec Docker Compose, gardez la valeur par défaut : les fichiers Compose publient le port 5001 du conteneur. | `5001` | Non |
 | `NODE_ENV` | Avec la valeur `production`, le serveur sert l'interface compilée (`client/build`) ; sinon il sert `client/public`. Les fichiers Compose la fixent eux-mêmes. | Non définie | Non |
 | `MWI_DATA_PATH` | Docker Compose seulement : dossier de votre machine monté sur `/data`, qui doit contenir `mwi.db`. | `./data` | Non |
 | `MWI_CLIENT_PORT` | Docker Compose seulement (`docker-compose.yml`) : port de votre machine pour l'interface. | `3000` | Non |
 | `MWI_SERVER_PORT` | Docker Compose seulement : port de votre machine pour le serveur API. | `5001` | Non |
+
+### Envoi et téléchargement d'une base
+
+Les boutons Upload et Download de l'interface appellent deux routes réservées aux utilisateurs connectés.
+
+Un seul serveur doit utiliser un `DATA_ROOT` donné : la limite des téléchargements et le ménage décrits plus bas ne valent que pour le serveur qui les applique.
+
+**Envoi.** Le fichier porte l'extension `.db` ou `.sqlite`. Le serveur répond par une erreur 400 quand son nom commence par un point, contient un guillemet double ou un caractère invisible (caractère de contrôle, saut de ligne, espace sans chasse, marque d'inversion du sens d'écriture, séparateur de ligne ou de paragraphe), n'a que des espaces avant son extension, ou dépasse 200 octets en UTF-8. Quand le nom arrive avec un chemin (`dossier/base.db`), le formulaire n'en garde que la fin (`base.db`). La taille est limitée par `MAX_UPLOAD_SIZE_MB` (1100 Mo par défaut) : un fichier de cette taille exactement est accepté ; au-delà, le serveur répond par une erreur 413 et ne garde rien du fichier. Le fichier s'écrit d'abord sous un nom temporaire (`.upload-….part`) dans `DATA_ROOT`, et ne prend son nom qu'une fois reçu en entier. Si ce nom est déjà pris, le fichier présent n'est pas écrasé : le nouveau reçoit un suffixe d'horodatage.
+
+**Téléchargement.** Le serveur n'envoie pas le fichier de la base tel quel : il en fait d'abord un instantané, par une copie de ses pages (API de sauvegarde de SQLite), qui porte aussi les écritures récentes encore rangées dans le fichier `-wal`. Le fichier de la base d'origine n'est pas modifié ; pour une base en mode WAL, SQLite peut seulement créer à côté de lui ses fichiers `-wal` et `-shm`. La copie reçue se suffit à elle-même : aucun fichier `-wal` ne l'accompagne. La copie ne relit pas le contenu des pages : elle rend la base telle qu'elle est.
+
+L'instantané s'écrit dans `DATA_ROOT/.snapshots`, qui doit donc être inscriptible, et y occupe, le temps de l'envoi, la taille de la base et de son fichier `-wal`. Il faut cet espace pour chaque téléchargement en cours, et le serveur en sert deux à la fois au plus : gardez libre deux fois la taille de votre plus grosse base. L'instantané est supprimé à la fin de l'envoi, et aussi quand l'envoi échoue ou que le navigateur coupe. Un client qui ne lit plus rien pendant `DOWNLOAD_IDLE_TIMEOUT_S` secondes (120 par défaut) est déconnecté, au plus tard au bout du double de ce délai. Un téléchargement n'a en revanche pas de durée maximale, une base de plusieurs gigaoctets sur une liaison lente restant un usage légitime : deux téléchargements, même lents, occupent les deux places tant qu'ils durent, et tout autre téléchargement reçoit une erreur 503 pendant ce temps.
+
+Quand le serveur ne peut pas servir la base, sa réponse dit pourquoi :
+
+| Réponse | Sens |
+|---|---|
+| 422 | Le fichier n'est pas une base SQLite lisible : son en-tête manque ou est abîmé, ou le fichier est coupé. Le serveur ne le supprime pas : il reste sur le disque. |
+| 503 | Réessayer plus tard. Soit un autre programme tient la base (nouvel essai après 5 secondes), soit deux téléchargements sont déjà en cours (après 30 secondes), soit le dossier de données n'est pas inscriptible, ce que seul l'administrateur peut corriger. |
+| 507 | L'espace libre de `DATA_ROOT` ne suffit pas à la copie. Rien n'est écrit. |
+
+Un arrêt du serveur pendant un transfert peut laisser un envoi partiel (`.upload-….part`) ou un instantané. Ces restes partent au transfert suivant, une heure après leur dernière écriture.
 
 ### Lancer les tests
 

@@ -89,13 +89,11 @@ test("POST /api/auth/login answers 401 on the fifth failure then 403 (defect CLI
     await eventually(async () => assert.deepEqual(await accessLogs(user.id), Array(5).fill(failureLog)))
 })
 
-test("POST /api/auth/logout answers 500 without a session middleware (defect CLI-021)", async () => {
+test("POST /api/auth/logout answers 500 without a session middleware", async () => {
     const response = await app.request("/api/auth/logout", { method: "POST" })
-    // The handler calls req.session.destroy() and no middleware sets req.session: the error page
-    // of Express comes back, with the stack of the error since NODE_ENV is not "production".
-    assert.equal(response.status, 500)
-    assert.match(response.headers.get("content-type"), /^text\/html/)
-    assert.match(await response.text(), /TypeError: Cannot read properties of undefined \(reading &#39;destroy&#39;\)/)
+    // The handler calls req.session.destroy() and no middleware sets req.session (finding CLI-021,
+    // still open). The error middleware answers for it: JSON, without the stack of the TypeError.
+    assert.deepEqual(await answer(response), { status: 500, body: { error: "Erreur interne du serveur" } })
 })
 
 test("GET /api/auth/me answers 401 without a token", async () => {

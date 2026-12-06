@@ -9,3 +9,32 @@ README.md
 LICENSE
 .vscode
 .idea
+
+# Secrets, accounts and research data never enter an image.
+# At the root of the project, under the names the server gives them
+.env
+.env.*
+admin.db
+admin_password.txt
+data
+Data
+.Rhistory
+# Anywhere in the tree: databases with their side files and their copies, environment files,
+# the password file, logs
+**/*.db
+**/*.db-*
+**/*.db.*
+**/*.db~
+**/*.sqlite*
+**/.env
+**/.env.*
+**/admin_password.txt
+**/*.log
+# Anywhere in the tree: what a transfer writes while it runs
+**/.upload-*.part
+**/.snapshots
+
+# The documented example is the only exception. The last rule that matches a file wins:
+# these two lines stay below every rule above
+!.env.example
+!**/.env.example
