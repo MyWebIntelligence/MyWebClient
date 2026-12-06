@@ -2,7 +2,7 @@
 // Covers the location of the accounts database (ADMIN_DB_PATH) and the wait for its migrations.
 // AdminDB.js keeps its connection in a module singleton: each in-process case imports a fresh
 // instance through a query suffix. Every file is created under os.tmpdir(), and initAdmin.js
-// only runs from a temporary working directory, where it writes admin_password.txt.
+// only runs from a temporary working directory.
 
 import test from "node:test"
 import assert from "node:assert/strict"

@@ -5,16 +5,18 @@
 // via la variable d'environnement ADMIN_EMAIL), et un mot de passe.
 // Le mot de passe peut être fourni via la variable d'environnement ADMIN_PASSWORD ou en argument
 // de ligne de commande ; sinon, un mot de passe aléatoire sécurisé est généré.
-// Le mot de passe de l'administrateur (qu'il soit fourni ou généré) est ensuite affiché
-// dans la console et sauvegardé dans un fichier `admin_password.txt`.
+// Un mot de passe fourni n'est jamais affiché. Un mot de passe généré s'écrit une seule fois, sur
+// la sortie d'erreur, et nulle part ailleurs : aucun fichier n'est écrit. Avec NODE_ENV=production,
+// aucun mot de passe n'est généré : sans compte admin ni mot de passe fourni, le script sort en
+// code 1 avec un message qui nomme ADMIN_PASSWORD. Un compte admin déjà présent n'exige rien.
+// Le fichier .env se charge comme pour start.js : celui du répertoire courant, ou celui que nomme
+// la variable DOTENV_CONFIG_PATH.
 
-import dotenv from 'dotenv'
-dotenv.config() // Charger les variables d'environnement
+import 'dotenv/config' // En premier, comme dans start.js : .env est lu avant les modules qui lisent process.env
 
 import AdminDB from "./AdminDB.js"
 import bcrypt from "bcrypt"
 import crypto from "crypto"
-import fs from "fs"
 
 const adminUsername = "admin"
 const adminEmail = process.env.ADMIN_EMAIL || "admin@mywebclient.local"
@@ -32,20 +34,10 @@ function generatePassword(length = 16) {
 }
 
 /**
- * Affiche le mot de passe administrateur dans la console et le sauvegarde dans un fichier `admin_password.txt`.
- * @param {string} pwd - Le mot de passe de l'administrateur.
- */
-function logPassword(pwd) {
-    // Affiche dans la console et écrit dans un fichier temporaire
-    console.log(`Mot de passe admin généré : ${pwd}`)
-    fs.writeFileSync("admin_password.txt", `admin:${pwd}\n`, { flag: "w" }) // Crée/écrase le fichier avec les identifiants
-}
-
-/**
  * Vérifie si un utilisateur administrateur existe et le crée si nécessaire.
  * Utilise le nom d'utilisateur "admin" et l'email configuré.
- * Le mot de passe est soit celui fourni en argument/variable d'environnement, soit généré aléatoirement.
- * Le mot de passe est ensuite haché avant d'être stocké.
+ * Le mot de passe est soit celui fourni en argument/variable d'environnement, soit généré
+ * aléatoirement, hors production seulement. Le mot de passe est ensuite haché avant d'être stocké.
  */
 async function createAdminIfNeeded() {
     // S'assurer que la connexion à admin.db est initialisée
@@ -61,6 +53,11 @@ async function createAdminIfNeeded() {
             // Admin déjà existant, rien à faire
             return
         }
+        if (!argPassword && process.env.NODE_ENV === "production") {
+            // En production, un mot de passe généré finirait dans les journaux du conteneur
+            console.error("ADMIN_PASSWORD doit être défini en production pour créer le compte admin : aucun mot de passe n'est généré")
+            process.exit(1)
+        }
         const password = argPassword || generatePassword()
         const hash = await bcrypt.hash(password, 10)
         AdminDB.addUser({
@@ -70,7 +67,10 @@ async function createAdminIfNeeded() {
             role: "admin"
         }, (err2, id) => {
             if (!err2 && id) {
-                logPassword(password)
+                // Seul un mot de passe généré s'affiche, une fois, sur la sortie d'erreur
+                if (!argPassword) {
+                    console.error(`Mot de passe admin généré, affiché cette seule fois : ${password}`)
+                }
             } else if (err2) {
                 console.error("Erreur création admin :", err2)
             }
