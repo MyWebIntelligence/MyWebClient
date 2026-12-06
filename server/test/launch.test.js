@@ -193,15 +193,22 @@ test("listens on 127.0.0.1 only when HOST is unset", async () => {
     }
 })
 
+const reportAddress = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "report-address.js")
+
 test("binds the address given by HOST", async () => {
-    // The IPv6 loopback: another address than the default, that stays on the machine.
-    const run = launchServer({ ADMIN_DB_PATH: adminDbPath, HOST: "::1" })
+    // The IPv6 loopback: another address than the default, that stays on the machine. The address
+    // opened is read from the server itself: the port number is reserved on ::1 only, so a refused
+    // connection on 127.0.0.1 would prove nothing, another program may listen there on that number.
+    const run = launchServer({ ADMIN_DB_PATH: adminDbPath, HOST: "::1" }, { preload: reportAddress })
     const at = await listening(run)
     assert.match(run.stdout, new RegExp(`^Listening on port ${at}, host ::1$`, "m"))
+    await eventually(() => assert.match(run.stderr, /^address \S+ port \d+$/m), { timeout: 5000 })
+    assert.deepEqual(/^address (\S+) port (\d+)$/m.exec(run.stderr).slice(1), ["::1", String(at)])
     assert.equal(await connectTo("::1", at), "connected")
-    assert.equal(await connectTo("127.0.0.1", at), "ECONNREFUSED")
     run.child.kill("SIGTERM")
     assert.deepEqual(await exitWithin(run, 5000), { code: 0, signal: null }, run.stderr)
+    // Read once the process has exited: one HTTP server only, on ::1
+    assert.deepEqual([...run.stderr.matchAll(/^address (\S+) port (\d+)$/gm)].map(([, address, opened]) => [address, opened]), [["::1", String(at)]])
 })
 
 const reportRequestTimeout = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "report-request-timeout.js")
