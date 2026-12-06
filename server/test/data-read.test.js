@@ -1,0 +1,266 @@
+// File: server/test/data-read.test.js
+// Characterization of the ten read routes of the data API, on the seeded engine database.
+// The expected values are what the server answers today, defects included: a test that pins a
+// defect carries the identifier of its finding in its name.
+
+import test, { after, before } from "node:test"
+import assert from "node:assert/strict"
+import http from "node:http"
+import { connectFreshDb, openDb, startApp } from "./helpers.js"
+
+let app
+let engineDb // path of the database the server reads
+
+before(async () => {
+    app = await startApp()
+    engineDb = await connectFreshDb(app)
+})
+
+after(() => app.stop())
+
+const get = async (route) => {
+    const response = await app.request(route)
+    return { status: response.status, body: await response.json() }
+}
+
+const ok = (body) => ({ status: 200, body })
+const badRequest = (error) => ({ status: 400, body: { error } })
+
+// The lists of lands and of tagged contents come from queries without ORDER BY: they are compared by id.
+const byId = ({ status, body }) => ({ status, body: [...body].sort((a, b) => a.id - b.id) })
+
+const ids = async (route) => {
+    const { status, body } = await get(route)
+    assert.equal(status, 200)
+    return body.map(row => row.id)
+}
+
+const alpha = (expressionCount) => ok({ id: 1, name: "alpha", description: "First test land", expressionCount })
+
+// Rows of the expression list for the three expressions of land 1 that pass the default filters.
+const listed = {
+    1: {
+        id: 1, title: "Charlie page", url: "https://site-b.example.invalid/charlie", httpStatus: "200",
+        relevance: 3, domainId: 1, domainName: "site-b.example.invalid", tagCount: 2
+    },
+    2: {
+        id: 2, title: "Alpha page", url: "https://site-a.example.invalid/alpha", httpStatus: "200",
+        relevance: 5, domainId: 2, domainName: "site-a.example.invalid", tagCount: 1
+    },
+    3: {
+        id: 3, title: "Bravo page", url: "https://site-b.example.invalid/bravo", httpStatus: "200",
+        relevance: 1, domainId: 1, domainName: "site-b.example.invalid", tagCount: 0
+    }
+}
+
+const excerpts = {
+    1: { id: 1, tag_id: 2, expression_id: 1, text: "first excerpt", from_char: 4, to_char: 17 },
+    2: { id: 2, tag_id: 3, expression_id: 1, text: "second excerpt", from_char: 35, to_char: 49 },
+    3: { id: 3, tag_id: 2, expression_id: 2, text: "third excerpt", from_char: 20, to_char: 33 }
+}
+
+test("GET /api/lands lists the id and name of every land", async () => {
+    assert.deepEqual(byId(await get("/api/lands")), ok([{ id: 1, name: "alpha" }, { id: 2, name: "beta" }]))
+})
+
+test("GET /api/land counts the expressions that pass the relevance and depth filters", async () => {
+    // By default: status 200, relevance >= 0 and depth <= 3, which leaves expressions 1, 2 and 3.
+    assert.deepEqual(await get("/api/land?id=1"), alpha(3))
+    assert.deepEqual(await get("/api/land?id=1&minRelevance=2&maxDepth=1"), alpha(1))
+    assert.deepEqual(await get("/api/land?id=1&maxDepth=4"), alpha(4))
+    assert.deepEqual(
+        await get("/api/land?id=2"),
+        ok({ id: 2, name: "beta", description: "Second test land", expressionCount: 1 })
+    )
+})
+
+test("GET /api/land answers false for an unknown id", async () => {
+    assert.deepEqual(await get("/api/land?id=99"), ok(false))
+})
+
+test("GET /api/land answers 400 without id", async () => {
+    assert.deepEqual(await get("/api/land"), badRequest("Missing required parameter: id"))
+})
+
+test("GET /api/land treats maxDepth 0 as 3 (defect CLI-041)", async () => {
+    // Expression 1 alone is at depth 0, and two expressions are at depth 1 or less.
+    assert.deepEqual(await get("/api/land?id=1&maxDepth=1"), alpha(2))
+    assert.deepEqual(await get("/api/land?id=1&maxDepth=0"), alpha(3))
+})
+
+test("GET /api/expressions pages through the list with offset and limit", async () => {
+    // Without sortOrder=1 the list comes in descending order of id.
+    assert.deepEqual(await get("/api/expressions?landId=1"), ok([listed[3], listed[2], listed[1]]))
+    assert.deepEqual(await get("/api/expressions?landId=1&sortOrder=1&limit=2"), ok([listed[1], listed[2]]))
+    assert.deepEqual(await get("/api/expressions?landId=1&sortOrder=1&offset=2&limit=2"), ok([listed[3]]))
+    assert.deepEqual(await get("/api/expressions?landId=1&sortOrder=1&offset=3&limit=2"), ok([]))
+})
+
+test("GET /api/expressions sorts on each column of the whitelist", async () => {
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=e.id&sortOrder=1"), [1, 2, 3])
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=e.title&sortOrder=1"), [2, 3, 1])
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=e.relevance&sortOrder=1"), [3, 1, 2])
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=e.depth&sortOrder=1"), [1, 3, 2])
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=d.name&sortOrder=1"), [2, 1, 3])
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=e.title&sortOrder=0"), [1, 3, 2])
+})
+
+test("GET /api/expressions falls back silently to e.id for an unlisted sort column (defect CLI-042)", async () => {
+    // Sorted by URL the list would read 2, 3, 1: the answer is a 200 in the order of the ids.
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=e.url&sortOrder=1"), [1, 2, 3])
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortColumn=e.url&sortOrder=0"), [3, 2, 1])
+})
+
+test("GET /api/expressions answers 400 without landId", async () => {
+    assert.deepEqual(await get("/api/expressions"), badRequest("Missing required parameter: landId"))
+})
+
+test("GET /api/domain answers the domain with the count of its expressions", async () => {
+    // The count has no filter: it includes the 404, the expression deeper than 3 and those of land 2.
+    assert.deepEqual(await get("/api/domain?id=1"), ok({
+        id: 1, name: "site-b.example.invalid", title: "Site B", description: "First test domain",
+        keywords: "first, domain", expressionCount: 3
+    }))
+    assert.deepEqual(await get("/api/domain?id=2"), ok({
+        id: 2, name: "site-a.example.invalid", title: "Site A", description: "Second test domain",
+        keywords: "second, domain", expressionCount: 3
+    }))
+})
+
+test("GET /api/expression joins the image URLs with commas (defect CLI-038)", async () => {
+    const first = await get("/api/expression?id=1")
+    assert.deepEqual(first, ok({
+        id: 1, landId: 1, url: "https://site-b.example.invalid/charlie", title: "Charlie page",
+        description: "Description of the first expression", keywords: "first, charlie",
+        readable: "The first excerpt comes before the second excerpt in this page.",
+        relevance: 3, depth: 0, domainId: 1, domainName: "site-b.example.invalid",
+        images: "https://site-b.example.invalid/img/one.png,https://site-b.example.invalid/img/two,large.png"
+    }))
+    // Two images, one with a comma in its URL: a reader that splits on commas sees three.
+    assert.equal(first.body.images.split(",").length, 3)
+
+    // The only media of expression 2 is a video.
+    const second = await get("/api/expression?id=2")
+    assert.equal(second.status, 200)
+    assert.equal(second.body.images, null)
+})
+
+test("GET /api/prev answers the previous neighbour in the sorted list", async () => {
+    assert.deepEqual(await get("/api/prev?landId=1&id=2&sortOrder=1"), ok(1))
+    // Descending order of id by default: 3, 2, 1.
+    assert.deepEqual(await get("/api/prev?landId=1&id=2"), ok(3))
+    // Ascending order of title: 2, 3, 1.
+    assert.deepEqual(await get("/api/prev?landId=1&id=1&sortColumn=e.title&sortOrder=1"), ok(3))
+})
+
+test("GET /api/prev answers null at the head of the list", async () => {
+    assert.deepEqual(await get("/api/prev?landId=1&id=1&sortOrder=1"), ok(null))
+    assert.deepEqual(await get("/api/prev?landId=1&id=3"), ok(null))
+})
+
+test("GET /api/next answers the next neighbour in the sorted list", async () => {
+    assert.deepEqual(await get("/api/next?landId=1&id=2&sortOrder=1"), ok(3))
+    assert.deepEqual(await get("/api/next?landId=1&id=2"), ok(1))
+    assert.deepEqual(await get("/api/next?landId=1&id=2&sortColumn=e.title&sortOrder=1"), ok(3))
+})
+
+test("GET /api/next answers 400 without landId", async () => {
+    assert.deepEqual(
+        await get("/api/next?id=2"),
+        badRequest("Missing required parameters: id and landId are required")
+    )
+})
+
+test("GET /api/readable answers 400 without id", async () => {
+    assert.deepEqual(await get("/api/readable"), badRequest("Missing required parameter: id"))
+})
+
+test("GET /api/readable answers null for an unknown id and for an empty URL", async () => {
+    assert.deepEqual(await get("/api/readable?id=99"), ok(null))
+    assert.deepEqual(await get("/api/readable?id=5"), ok(null))
+})
+
+test("GET /api/readable answers the text of a page served on the loopback interface", async (t) => {
+    const paragraph = "<p>The zephyrquartz survey describes how a small town keeps its public archive open to every"
+        + " resident. Volunteers scan the old registers each week, check the dates against the parish books and"
+        + " publish the result. The work is slow, but the catalogue grows and the readers come back to it.</p>"
+    const html = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Loopback article</title></head>"
+        + `<body><article><h1>Loopback article</h1>${paragraph.repeat(3)}</article></body></html>`
+
+    const page = http.createServer((req, res) => {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+        res.end(html)
+    })
+    await new Promise((resolve, reject) => {
+        page.once("error", reject)
+        page.listen(0, "127.0.0.1", resolve)
+    })
+    t.after(() => new Promise((resolve) => {
+        page.close(resolve)
+        page.closeAllConnections()
+    }))
+    const db = await openDb(engineDb)
+    t.after(async () => {
+        await db.run("DELETE FROM expression WHERE id = 7")
+        await db.run("DELETE FROM domain WHERE id = 3")
+        await db.close()
+    })
+
+    // No seeded URL can be fetched: the test adds its own expression, in land 2, and removes it.
+    await db.run("INSERT INTO domain (id, name, created_at) VALUES (3, '127.0.0.1', '2026-01-07 09:00:00')")
+    await db.run(
+        "INSERT INTO expression (id, land_id, url, domain_id, http_status, created_at, relevance, depth)"
+            + " VALUES (7, 2, ?, 3, '200', '2026-01-07 10:00:00', 0, 0)",
+        [`http://127.0.0.1:${page.address().port}/article.html`]
+    )
+
+    // Only the status and the marker word are pinned, not the Markdown the parser builds.
+    const { status, body } = await get("/api/readable?id=7")
+    assert.equal(status, 200)
+    assert.match(body, /zephyrquartz/)
+})
+
+test("GET /api/tags answers the tag tree with the path of each tag", async () => {
+    const leaf = (tag) => ({ ...tag, children: [], expanded: true })
+    assert.deepEqual(await get("/api/tags?landId=1"), ok([
+        {
+            id: 1, land_id: 1, parent_id: null, name: "Actors", sorting: 0, color: "#ff0000", path: "Actors",
+            children: [
+                leaf({
+                    id: 2, land_id: 1, parent_id: 1, name: "Institutions", sorting: 0, color: "#00ff00",
+                    path: "Actors / Institutions"
+                }),
+                leaf({
+                    id: 3, land_id: 1, parent_id: 1, name: "Citizens", sorting: 1, color: "#0000ff",
+                    path: "Actors / Citizens"
+                })
+            ],
+            expanded: true
+        },
+        leaf({ id: 4, land_id: 1, parent_id: null, name: "Themes", sorting: 1, color: "#999999", path: "Themes" })
+    ]))
+    assert.deepEqual(await get("/api/tags?landId=2"), ok([]))
+})
+
+test("GET /api/tags answers 400 without landId", async () => {
+    assert.deepEqual(await get("/api/tags"), badRequest("Missing required parameter: landId"))
+})
+
+test("GET /api/taggedContent lists the tagged contents of an expression", async () => {
+    assert.deepEqual(byId(await get("/api/taggedContent?expressionId=1")), ok([excerpts[1], excerpts[2]]))
+    assert.deepEqual(await get("/api/taggedContent?expressionId=3"), ok([]))
+})
+
+test("GET /api/taggedContent filters the tagged contents of a land by tag", async () => {
+    assert.deepEqual(byId(await get("/api/taggedContent?landId=1")), ok([excerpts[1], excerpts[2], excerpts[3]]))
+    assert.deepEqual(byId(await get("/api/taggedContent?landId=1&tagId=2")), ok([excerpts[1], excerpts[3]]))
+    assert.deepEqual(await get("/api/taggedContent?landId=1&tagId=4"), ok([]))
+    assert.deepEqual(await get("/api/taggedContent?landId=2"), ok([]))
+})
+
+test("GET /api/taggedContent answers 400 without expressionId or landId", async () => {
+    const missing = badRequest("Missing required parameter: expressionId or landId")
+    assert.deepEqual(await get("/api/taggedContent"), missing)
+    // A tag alone is not a key.
+    assert.deepEqual(await get("/api/taggedContent?tagId=2"), missing)
+})

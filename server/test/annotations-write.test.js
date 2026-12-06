@@ -1,0 +1,186 @@
+// File: server/test/annotations-write.test.js
+// Characterization of the six other write routes: tagged contents (create, update, delete), the
+// readable text of an expression, media and expressions.
+// The tests freeze what the server does today, defects included. Each test runs on a fresh copy
+// of the seeded database and reads the state the server left through a second connection.
+
+import test, { after, afterEach, before, beforeEach } from "node:test"
+import assert from "node:assert/strict"
+import { connectFreshDb, eventually, openDb, startApp } from "./helpers.js"
+
+let app
+let db // second connection to the database the server writes
+
+before(async () => { app = await startApp() })
+after(() => app.stop())
+
+beforeEach(async () => { db = await openDb(await connectFreshDb(app)) })
+afterEach(() => db.close())
+
+const get = (route) => app.request(route)
+const post = (route, json) => app.request(route, { method: "POST", json })
+
+const assertAnswer = async (res, status, body) => {
+    assert.equal(res.status, status)
+    assert.deepEqual(await res.json(), body)
+}
+
+const ids = async (table) => (await db.all(`SELECT id FROM ${table} ORDER BY id`)).map(row => row.id)
+
+const contentRows = () => db.all("SELECT id, tag_id, expression_id, text, from_char, to_char FROM taggedcontent ORDER BY id")
+
+const links = () => db.all("SELECT source_id, target_id FROM expressionlink ORDER BY source_id, target_id")
+
+const readableOf = (id) => db.get("SELECT readable, readable_at FROM expression WHERE id = ?", [id])
+
+const seedContents = [
+    { id: 1, tag_id: 2, expression_id: 1, text: "first excerpt", from_char: 4, to_char: 17 },
+    { id: 2, tag_id: 3, expression_id: 1, text: "second excerpt", from_char: 35, to_char: 49 },
+    { id: 3, tag_id: 2, expression_id: 2, text: "third excerpt", from_char: 20, to_char: 33 }
+]
+
+test("POST /api/tagContent answers 201 with the id of the new tagged content", async () => {
+    const res = await post("/api/tagContent", { tagId: 4, expressionId: 2, text: "Another page", start: 0, end: 12 })
+
+    await assertAnswer(res, 201, { id: 4, message: "Tagged content created successfully" })
+    assert.deepEqual(await contentRows(), [
+        ...seedContents,
+        { id: 4, tag_id: 4, expression_id: 2, text: "Another page", from_char: 0, to_char: 12 }
+    ])
+})
+
+test("POST /api/tagContent accepts inverted bounds (defect CLI-033)", async () => {
+    const res = await post("/api/tagContent", { tagId: 4, expressionId: 2, text: "Another page", start: 12, end: 0 })
+
+    await assertAnswer(res, 201, { id: 4, message: "Tagged content created successfully" })
+    assert.deepEqual(await contentRows(), [
+        ...seedContents,
+        { id: 4, tag_id: 4, expression_id: 2, text: "Another page", from_char: 12, to_char: 0 }
+    ])
+})
+
+test("POST /api/tagContent answers 500 with the SQLite message for an unknown tag (defect CLI-027)", async () => {
+    const res = await post("/api/tagContent", { tagId: 99, expressionId: 2, text: "Another page", start: 0, end: 12 })
+
+    await assertAnswer(res, 500, {
+        error: "Database error in setTaggedContent",
+        details: "SQLITE_CONSTRAINT: FOREIGN KEY constraint failed"
+    })
+    assert.deepEqual(await contentRows(), seedContents)
+})
+
+test("POST /api/tagContent answers 400 without end", async () => {
+    const res = await post("/api/tagContent", { tagId: 4, expressionId: 2, text: "Another page", start: 0 })
+
+    await assertAnswer(res, 400, { error: "Missing required parameters: tagId, expressionId, text, start, end" })
+    assert.deepEqual(await contentRows(), seedContents)
+})
+
+test("POST /api/updateTagContent changes the tag and the text and leaves the bounds (defect CLI-034)", async () => {
+    // The new text is the slice [0, 30) of the readable text; the row keeps the bounds [4, 17).
+    const res = await post("/api/updateTagContent", { contentId: 1, tagId: 3, text: "The first excerpt comes before" })
+
+    await assertAnswer(res, 200, true)
+    assert.deepEqual(await contentRows(), [
+        { id: 1, tag_id: 3, expression_id: 1, text: "The first excerpt comes before", from_char: 4, to_char: 17 },
+        ...seedContents.slice(1)
+    ])
+})
+
+test("POST /api/updateTagContent answers 404 for an unknown tagged content", async () => {
+    const res = await post("/api/updateTagContent", { contentId: 99, tagId: 3, text: "first excerpt" })
+
+    await assertAnswer(res, 404, { error: "TaggedContent with id 99 not found." })
+    assert.deepEqual(await contentRows(), seedContents)
+})
+
+test("GET /api/deleteTaggedContent deletes the tagged content", async () => {
+    const res = await get("/api/deleteTaggedContent?id=1")
+
+    await assertAnswer(res, 200, true)
+    assert.deepEqual(await contentRows(), seedContents.slice(1))
+})
+
+test("GET /api/deleteTaggedContent answers 404 for an unknown tagged content", async () => {
+    const res = await get("/api/deleteTaggedContent?id=99")
+
+    await assertAnswer(res, 404, { error: "TaggedContent with id 99 not found." })
+    assert.deepEqual(await contentRows(), seedContents)
+})
+
+test("POST /api/readable writes the text and an ISO readable_at (defect CLI-036)", async () => {
+    const content = "# Bravo page\n\nRewritten text."
+    const sent = new Date().toISOString()
+    const res = await post("/api/readable", { id: 3, content })
+    const answered = new Date().toISOString()
+
+    await assertAnswer(res, 200, true)
+    const row = await readableOf(3)
+    assert.equal(row.readable, content)
+    // The seeded dates read "2026-01-05 10:02:00"; the server writes the T, the milliseconds and the Z.
+    assert.match(row.readable_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+    assert.ok(sent <= row.readable_at && row.readable_at <= answered, row.readable_at)
+})
+
+test("POST /api/readable answers 404 for an unknown expression", async () => {
+    const res = await post("/api/readable", { id: 99, content: "Rewritten text." })
+
+    await assertAnswer(res, 404, { error: "Expression with id 99 not found for saving readable content." })
+})
+
+test("POST /api/readable answers 400 without content", async () => {
+    const res = await post("/api/readable", { id: 3 })
+
+    await assertAnswer(res, 400, { error: "Missing required parameters: id and content" })
+    assert.deepEqual(await readableOf(3), { readable: null, readable_at: null })
+})
+
+test("POST /api/deleteMedia deletes the media of the expression", async () => {
+    const res = await post("/api/deleteMedia", { url: "https://site-b.example.invalid/img/one.png", expressionId: 1 })
+
+    await assertAnswer(res, 200, true)
+    assert.deepEqual(await ids("media"), [2, 3])
+})
+
+test("POST /api/deleteMedia answers 404 when the URL differs", async () => {
+    const res = await post("/api/deleteMedia", { url: "https://site-b.example.invalid/img/absent.png", expressionId: 1 })
+
+    await assertAnswer(res, 404, { error: "Media not found for deletion." })
+    assert.deepEqual(await ids("media"), [1, 2, 3])
+})
+
+test("GET /api/deleteExpression answers true before deleting (defects CLI-003, CLI-028)", async () => {
+    // The test holds the write lock: the server cannot delete before the lock is released.
+    await db.run("BEGIN IMMEDIATE")
+    const res = await get("/api/deleteExpression?id=1")
+    await assertAnswer(res, 200, true)
+    assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5, 6])
+    await db.run("ROLLBACK")
+
+    // The route deletes no tagged content itself: these rows go with the cascade of the schema.
+    await eventually(async () => {
+        assert.deepEqual(await ids("expression"), [2, 3, 4, 5, 6])
+        assert.deepEqual(await ids("media"), [3])
+        assert.deepEqual(await links(), [{ source_id: 2, target_id: 3 }])
+        assert.deepEqual(await ids("taggedcontent"), [3])
+    })
+})
+
+test("GET /api/deleteExpression deletes every expression named by id[]", async () => {
+    const res = await get("/api/deleteExpression?id[]=1&id[]=2")
+
+    await assertAnswer(res, 200, true)
+    await eventually(async () => {
+        assert.deepEqual(await ids("expression"), [3, 4, 5, 6])
+        assert.deepEqual(await ids("media"), [])
+        assert.deepEqual(await links(), [])
+        assert.deepEqual(await ids("taggedcontent"), [])
+    })
+})
+
+test("GET /api/deleteExpression answers 400 without id", async () => {
+    const res = await get("/api/deleteExpression")
+
+    await assertAnswer(res, 400, { error: "Missing required parameter: id" })
+    assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5, 6])
+})

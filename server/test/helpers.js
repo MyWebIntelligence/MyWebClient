@@ -1,0 +1,230 @@
+// File: server/test/helpers.js
+// Harness of the server suite. This is the only file that imports the application, and it does so
+// dynamically, once ADMIN_DB_PATH, DATA_ROOT and JWT_SECRET point to temporary, synthetic values:
+// a static import would open admin.db in the current working directory.
+// Everything lives in one directory under os.tmpdir(), removed when the test process exits.
+// The helpers never print a request line: the standard output of a test ends up in the TAP report.
+
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
+import { fileURLToPath } from "node:url"
+import bcrypt from "bcrypt"
+import sqlite from "sqlite3"
+
+const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures")
+const jwtSecret = "synthetic-harness-jwt-secret"
+
+let root // temporary directory of this test process
+let template // promise of the template database, built once
+let copies = 0
+let users = 0
+let started = false
+
+const tempRoot = () => {
+    if (!root) {
+        root = fs.mkdtempSync(path.join(os.tmpdir(), "mwi-server-test-"))
+        process.on("exit", () => fs.rmSync(root, { recursive: true, force: true }))
+    }
+    return root
+}
+
+const assertUnderTmpdir = (file, label) => {
+    const relative = path.relative(path.resolve(os.tmpdir()), path.resolve(file))
+    if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
+        throw new Error(`${label} is outside the temporary directory: ${file}`)
+    }
+}
+
+const open = (file, mode) => new Promise((resolve, reject) => {
+    const db = new sqlite.Database(file, mode, (openErr) => {
+        if (openErr) return reject(openErr)
+        const call = (method) => (sql, params = []) => new Promise((done, fail) => {
+            db[method](sql, params, function (err, result) {
+                if (err) fail(err)
+                else done(method === "run" ? { lastID: this.lastID, changes: this.changes } : result)
+            })
+        })
+        const all = call("all")
+        resolve({
+            all,
+            // The first row of all(): a statement run by db.get() is not stepped to its end, and the
+            // read lock it keeps makes a concurrent write of the server fail with SQLITE_BUSY.
+            get: async (sql, params = []) => (await all(sql, params))[0],
+            run: call("run"),
+            exec: (sql) => new Promise((done, fail) => db.exec(sql, err => (err ? fail(err) : done()))),
+            close: () => new Promise((done, fail) => db.close(err => (err ? fail(err) : done())))
+        })
+    })
+})
+
+/**
+ * Opens a second connection to a temporary database, to read the state left by the server or to
+ * add a row a test needs. Foreign keys are on, as in the server.
+ * @param {string} file - Path of an existing database under os.tmpdir().
+ * @returns {Promise<object>} all(sql, params) and get(sql, params) resolve with rows, run(sql, params)
+ * with { lastID, changes }; exec(sql) and close() resolve with nothing.
+ */
+export const openDb = async (file) => {
+    assertUnderTmpdir(file, "the database")
+    const db = await open(file, sqlite.OPEN_READWRITE)
+    await db.run("PRAGMA foreign_keys = ON")
+    return db
+}
+
+const buildTemplate = async () => {
+    const file = path.join(tempRoot(), "template.db")
+    const db = await open(file, sqlite.OPEN_READWRITE | sqlite.OPEN_CREATE)
+    await db.exec(fs.readFileSync(path.join(fixtures, "schema.sql"), "utf8"))
+    await db.exec(fs.readFileSync(path.join(fixtures, "seed.sql"), "utf8"))
+    await db.close()
+    return file
+}
+
+/**
+ * Creates a fresh engine database: a copy of a template built once from schema.sql and seed.sql.
+ * @returns {Promise<string>} Path of the copy.
+ */
+export const createEngineDb = async () => {
+    const file = path.join(tempRoot(), `engine-${++copies}.db`)
+    template ??= buildTemplate()
+    fs.copyFileSync(await template, file)
+    return file
+}
+
+/**
+ * Starts the application on 127.0.0.1, on a port chosen by the system. Runs once per test file:
+ * the server modules keep their database connections in module singletons. No engine database
+ * is connected. Call stop() in an after hook, or the test process does not end.
+ * @param {object} [options]
+ * @param {string} [options.adminDbPath] - Accounts database, under os.tmpdir(); a temporary one by default.
+ * @returns {Promise<object>} url, root (temporary directory), adminDbPath, dataRoot, jwtSecret,
+ * request(route, options) and stop(). request() is fetch() on the application, bounded to 5 s;
+ * the `json` option sends a JSON body, and a `signal` option replaces the bound.
+ */
+export const startApp = async ({ adminDbPath = path.join(tempRoot(), "admin.db") } = {}) => {
+    assertUnderTmpdir(adminDbPath, "ADMIN_DB_PATH")
+    if (started) throw new Error("startApp() runs once per test file")
+    started = true
+
+    const dataRoot = path.join(tempRoot(), "data")
+    fs.mkdirSync(dataRoot)
+    process.env.ADMIN_DB_PATH = adminDbPath
+    process.env.DATA_ROOT = dataRoot
+    process.env.JWT_SECRET = jwtSecret
+    delete process.env.RESEND_API_KEY // no real e-mail leaves the suite
+    delete process.env.NODE_ENV // static files always come from client/public
+    delete process.env.MAX_UPLOAD_SIZE_MB // the default upload limit applies
+    // Should ADMIN_DB_PATH ever stop being read, the default admin.db lands in a temporary
+    // directory of its own: not in the directory the suite was launched from, and not at
+    // adminDbPath either, so that the tests reading the accounts database still fail.
+    const workingDirectory = path.join(tempRoot(), "cwd")
+    fs.mkdirSync(workingDirectory)
+    process.chdir(workingDirectory)
+
+    const { default: app } = await import("../src/app.js")
+    // app.js builds the application and leaves the listening to its caller: a server bound at
+    // import would keep every test process alive.
+    if (process.getActiveResourcesInfo().includes("TCPServerWrap")) {
+        throw new Error("server/src/app.js listens on import")
+    }
+    const { default: AdminDB } = await import("../src/AdminDB.js")
+    await AdminDB.ready()
+
+    const server = await new Promise((resolve, reject) => {
+        const listening = app.listen(0, "127.0.0.1", () => resolve(listening))
+        listening.once("error", reject)
+    })
+    const url = `http://127.0.0.1:${server.address().port}`
+
+    const request = (route, { json, ...options } = {}) => {
+        const init = { signal: AbortSignal.timeout(5000), ...options }
+        if (json !== undefined) {
+            init.headers = { "Content-Type": "application/json", ...options.headers }
+            init.body = JSON.stringify(json)
+        }
+        return fetch(url + route, init)
+    }
+
+    const stop = () => new Promise((resolve) => {
+        server.close(() => resolve())
+        server.closeAllConnections()
+    })
+
+    return { url, root: tempRoot(), adminDbPath, dataRoot, jwtSecret, request, stop }
+}
+
+/**
+ * Inserts an account into the accounts database of the application.
+ * @param {object} app - What startApp() returned.
+ * @param {object} [overrides] - username, email, password or role; unique synthetic values by default.
+ * @returns {Promise<object>} id, username, email, password (clear text) and role.
+ */
+export const seedUser = async (app, overrides = {}) => {
+    const n = ++users
+    const user = {
+        username: `user${n}`,
+        email: `user${n}@example.invalid`,
+        password: `Synthetic-Passw0rd-${n}!`,
+        role: "user",
+        ...overrides
+    }
+    const hash = await bcrypt.hash(user.password, 4) // lowest cost: synthetic accounts, faster logins
+    const db = await openDb(app.adminDbPath)
+    try {
+        const { lastID } = await db.run(
+            "INSERT INTO users (username, password_hash, email, role, failed_attempts) VALUES (?, ?, ?, ?, 0)",
+            [user.username, hash, user.email, user.role]
+        )
+        return { id: lastID, ...user }
+    } finally {
+        await db.close()
+    }
+}
+
+/**
+ * Logs an account in through the application.
+ * @param {object} app - What startApp() returned.
+ * @param {object} user - What seedUser() returned.
+ * @returns {Promise<string>} The token issued by the server.
+ */
+export const login = async (app, user) => {
+    const response = await app.request("/api/auth/login", {
+        method: "POST",
+        json: { identifier: user.username, password: user.password }
+    })
+    assert.equal(response.status, 200, "the login was refused")
+    return (await response.json()).token
+}
+
+/**
+ * Connects the application to a fresh copy of the engine database.
+ * @param {object} app - What startApp() returned.
+ * @returns {Promise<string>} Path of the database the server now reads and writes.
+ */
+export const connectFreshDb = async (app) => {
+    const file = await createEngineDb()
+    const response = await app.request(`/api/connect?db=${encodeURIComponent(file)}`)
+    assert.equal(await response.json(), true, "the server did not connect to the fresh database")
+    return file
+}
+
+/**
+ * Calls `check` until it stops throwing, for a write the server does after it has answered.
+ * @param {Function} check - May be async; its result is returned.
+ * @param {object} [options] - timeout (2000 ms by default) and interval (25 ms) between calls.
+ * @returns {Promise<any>} Rejects with the last error of `check` once the timeout has passed.
+ */
+export const eventually = async (check, { timeout = 2000, interval = 25 } = {}) => {
+    const deadline = Date.now() + timeout
+    for (;;) {
+        try {
+            return await check()
+        } catch (err) {
+            if (Date.now() >= deadline) throw err
+            await delay(interval)
+        }
+    }
+}
