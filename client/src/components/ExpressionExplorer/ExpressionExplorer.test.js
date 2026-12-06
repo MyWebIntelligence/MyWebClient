@@ -1,12 +1,22 @@
 // Fichier: client/src/components/ExpressionExplorer/ExpressionExplorer.test.js
 // Description: Tests de caractérisation de la liste des expressions, rendue sous un contexte
 // simulé : affichage, tri, pagination, suppression de la sélection et raccourcis clavier.
-// Un test qui fige un défaut porte l'identifiant du constat.
+// Les derniers tests montent le vrai ConfigContext autour de la liste et de la fiche, le client
+// HTTP simulé. Un test qui fige un défaut porte l'identifiant du constat.
 
 import React from 'react'
-import {fireEvent} from '@testing-library/react'
+import qs from 'qs'
+import {act, fireEvent, render} from '@testing-library/react'
+import http from '../../app/http'
+import {ConfigContext, Context} from '../../app/Context'
 import ExpressionExplorer from './ExpressionExplorer'
-import {renderWithContext} from '../../testUtils'
+import {flushPromises, refuse, renderWithContext, reply, route} from '../../testUtils'
+
+jest.mock('../../app/http', () => ({
+    __esModule: true,
+    default: {get: jest.fn(), post: jest.fn()},
+    setDatabase: jest.fn(),
+}))
 
 const LAND = {id: 1, name: 'land one', description: 'synthetic', expressionCount: 120}
 const EXPRESSIONS = [
@@ -29,7 +39,17 @@ beforeEach(() => {
 
 afterEach(() => {
     window.confirm.mockRestore()
+    // Restored here, so that a failing test leaves the console of the next one alone
+    if (console.error.mockRestore) {
+        console.error.mockRestore()
+    }
+    if (console.log.mockRestore) {
+        console.log.mockRestore()
+    }
 })
+
+// What console.error received: each message, with the status of the refusal it logs
+const logged = () => console.error.mock.calls.map(([message, error]) => [message, error && error.response ? error.response.status : error])
 
 test('lists expressions with page indicator', () => {
     const {container} = renderWithContext(<ExpressionExplorer/>, LISTED)
@@ -73,27 +93,67 @@ test('arrows and arrow keys change page', () => {
     expect(context().setCurrentPage).not.toHaveBeenCalled()
 })
 
-test('drop selection reloads without waiting (defect CLI-044)', () => {
+test('drop selection reloads after delete settles', async () => {
+    let answer
     const {container, context} = renderWithContext(<ExpressionExplorer/>, {
         ...LISTED,
-        // A deletion the server has not answered yet
-        deleteExpression: jest.fn(() => new Promise(() => {})),
+        // A deletion that the server answers when the test says so
+        deleteExpression: jest.fn(() => new Promise(resolve => { answer = resolve })),
     })
+    const reloads = () => ({land: context().getLand.mock.calls, list: context().getExpressions.mock.calls})
     selectRow(container, 8)
 
     fireEvent.click(button(container, 'Drop selection'))
 
     expect(window.confirm).toHaveBeenCalledWith('Are you sure to drop selected expressions?')
     expect(context().deleteExpression.mock.calls).toEqual([[[8]]])
-    // The land and the list load again at once, before the deletion settles
-    expect(context().getLand.mock.calls).toEqual([[1]])
-    expect(context().getExpressions.mock.calls).toEqual([[1]])
-    const order = [context().deleteExpression, context().getLand, context().getExpressions]
-        .map(fn => fn.mock.invocationCallOrder[0])
-    expect(order).toEqual([...order].sort((a, b) => a - b))
+    // Nothing loads again while the deletion has no answer
+    await flushPromises()
+    expect(reloads()).toEqual({land: [], list: []})
+
+    answer(true)
+    await flushPromises()
+
+    expect(reloads()).toEqual({land: [[1]], list: [[1]]})
 })
 
-test('d key drops only with a selection', () => {
+test('failed delete is logged then list reloads', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {})
+    const {container, context} = renderWithContext(<ExpressionExplorer/>, {
+        ...LISTED,
+        deleteExpression: jest.fn(() => refuse(403)),
+    })
+    selectRow(container, 8)
+
+    fireEvent.click(button(container, 'Drop selection'))
+    await flushPromises()
+
+    // The failure is logged, nothing else: the list the server keeps is loaded again
+    expect(logged()).toEqual([['Failed to delete expressions 8', 403]])
+    expect({land: context().getLand.mock.calls, list: context().getExpressions.mock.calls}).toEqual({land: [[1]], list: [[1]]})
+})
+
+test('drop answered after another land opened reloads nothing', async () => {
+    let answer
+    const {container, context, updateContext} = renderWithContext(<ExpressionExplorer/>, {
+        ...LISTED,
+        deleteExpression: jest.fn(() => new Promise(resolve => { answer = resolve })),
+    })
+    selectRow(container, 8)
+    fireEvent.click(button(container, 'Drop selection'))
+
+    // The user opens the second land before the server answers
+    updateContext({currentLand: {...LAND, id: 2, name: 'land two'}, expressions: []})
+    await act(async () => {
+        answer(true)
+        await flushPromises()
+    })
+
+    // The first land, left, is not loaded again
+    expect({land: context().getLand.mock.calls, list: context().getExpressions.mock.calls}).toEqual({land: [], list: []})
+})
+
+test('d key drops only with a selection', async () => {
     const {container, context} = renderWithContext(<ExpressionExplorer/>, LISTED)
 
     press(KEY.d)
@@ -106,9 +166,10 @@ test('d key drops only with a selection', () => {
 
     expect(window.confirm).toHaveBeenCalledTimes(1)
     expect(context().deleteExpression.mock.calls).toEqual([[[7]]])
+    await flushPromises()
 })
 
-test('shortcuts fire with modifier keys (defect CLI-046)', () => {
+test('shortcuts fire with modifier keys (defect CLI-046)', async () => {
     const {container, context} = renderWithContext(<ExpressionExplorer/>, LISTED)
 
     // Cmd+Right, Ctrl+Left: browser shortcuts, taken by the list as well
@@ -119,4 +180,143 @@ test('shortcuts fire with modifier keys (defect CLI-046)', () => {
 
     expect(context().setCurrentPage.mock.calls).toEqual([[3], [1]])
     expect(context().deleteExpression.mock.calls).toEqual([[[7]]])
+    await flushPromises()
+})
+
+// The list and the expression view under the real ConfigContext
+
+const id = url => Number(qs.parse(url.split('?')[1]).id)
+// What the server answers at once, with the shapes of its routes
+const SERVER = {
+    '/api/lands': () => reply([{id: 1, name: 'land one'}, {id: 2, name: 'land two'}]),
+    '/api/land': (body, url) => reply({...LAND, id: id(url), minRelevance: 0, maxRelevance: 9, minDepth: 0, maxDepth: 4}),
+    '/api/expressions': () => reply(EXPRESSIONS),
+    '/api/tags': () => reply([]),
+    '/api/expression': (body, url) => reply({
+        id: id(url), landId: 1, domainId: 3, domainName: 'example.org', title: `expression ${id(url)}`,
+        readable: 'text', images: 'https://example.org/a.png', url: 'https://example.org/x',
+    }),
+    '/api/taggedContent': () => reply([]),
+    '/api/next': () => reply(8),
+}
+// The paths of the GET requests sent since the last mockClear
+const reads = () => http.get.mock.calls.map(([url]) => url.split('?')[0])
+
+/**
+ * Renders the real ConfigContext around the list, connects it, opens expression 7 of the first
+ * land and turns edit mode on. The POST requests get the answers of `posts`.
+ */
+const openExpression = async posts => {
+    jest.spyOn(console, 'log').mockImplementation(() => {})
+    jest.spyOn(console, 'error').mockImplementation(() => {})
+    http.post.mockImplementation(route({'/api/connect': () => reply({database: 'mwi.db'}), ...posts}))
+    http.get.mockImplementation(route(SERVER))
+    let value
+    const result = render(
+        <ConfigContext>
+            <ExpressionExplorer/>
+            <Context.Consumer>{v => { value = v; return null }}</Context.Consumer>
+        </ConfigContext>
+    )
+    await act(async () => {
+        value.setDb('mwi.db')
+        await flushPromises()
+        value.getExpression(7)
+        await flushPromises()
+    })
+    fireEvent.click(button(result.container, 'Edit'))
+    http.get.mockClear()
+    return {...result, context: () => value}
+}
+
+test('deleting from the expression view leaves the next expression open', async () => {
+    const {container, context} = await openExpression({'/api/deleteExpression': () => reply(true)})
+
+    // Every answer comes at once: the land reply, which closes the expression in view, comes after
+    // the next expression has opened
+    await act(async () => {
+        fireEvent.click(button(container, 'Delete'))
+        await flushPromises()
+    })
+
+    expect(context().currentExpression && context().currentExpression.id).toBe(8)
+    // The next expression, then the land and its list, then the next expression again
+    expect(reads()).toEqual([
+        '/api/next', '/api/expression', '/api/taggedContent',
+        '/api/land', '/api/expressions', '/api/expression', '/api/taggedContent',
+    ])
+    expect(console.error).not.toHaveBeenCalled()
+})
+
+test('next expression answered after the deletion stays open', async () => {
+    const {container, context} = await openExpression({'/api/deleteExpression': () => reply(true)})
+    // The next expression and the land wait for the test to release their answers
+    const held = {}
+    const hold = path => (body, url) => new Promise(resolve => { held[path] = () => resolve(SERVER[path](body, url)) })
+    http.get.mockImplementation(route({...SERVER, '/api/next': hold('/api/next'), '/api/land': hold('/api/land')}))
+
+    // The deletion has its answer, then the next expression, then the land
+    await act(async () => {
+        fireEvent.click(button(container, 'Delete'))
+        await flushPromises()
+    })
+    await act(async () => {
+        held['/api/next']()
+        await flushPromises()
+    })
+    await act(async () => {
+        held['/api/land']()
+        await flushPromises()
+    })
+
+    expect(context().currentExpression && context().currentExpression.id).toBe(8)
+})
+
+test('deletion from the expression view answered after another land opened keeps that land', async () => {
+    let answer
+    const {container, context} = await openExpression({
+        '/api/deleteExpression': () => new Promise(resolve => { answer = resolve }),
+    })
+    await act(async () => {
+        fireEvent.click(button(container, 'Delete'))
+        await flushPromises()
+        // The user opens the second land before the server answers: the view closes
+        context().getLand(2)
+        await flushPromises()
+    })
+    http.get.mockClear()
+
+    await act(async () => {
+        answer({data: true})
+        await flushPromises()
+    })
+
+    // The first land, left, is not loaded again
+    expect(reads()).toEqual([])
+    expect(context().currentLand.id).toBe(2)
+    expect(console.error).not.toHaveBeenCalled()
+})
+
+test('media deletion answered after the view closed leaves it closed', async () => {
+    let answer
+    const {container, context} = await openExpression({
+        '/api/deleteMedia': () => new Promise(resolve => { answer = resolve }),
+    })
+    await act(async () => {
+        fireEvent.click(container.querySelector('.carousel .fa-trash'))
+        // The user closes the view, by the Escape key, before the server answers
+        fireEvent.keyDown(document, {keyCode: 27})
+        await flushPromises()
+    })
+    http.get.mockClear()
+
+    await act(async () => {
+        answer({data: true})
+        await flushPromises()
+    })
+
+    // The expression is not opened again, and the deletion, done, is not logged as a failure
+    expect(reads()).toEqual([])
+    expect(context().currentExpression).toBeNull()
+    expect(console.error).not.toHaveBeenCalled()
 })

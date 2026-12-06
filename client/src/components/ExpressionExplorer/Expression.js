@@ -62,33 +62,40 @@ function Expression(props) {
 
     /**
      * Gère la suppression de l'expression courante.
-     * Demande confirmation à l'utilisateur. Si confirmé, navigue vers l'expression suivante,
-     * appelle la fonction de suppression du contexte, et met à jour la liste des expressions du "land".
+     * Demande confirmation à l'utilisateur. Si confirmé, navigue vers l'expression suivante et
+     * appelle la fonction de suppression du contexte. Une fois l'une et l'autre abouties, succès
+     * ou échec, recharge le "land" et sa liste s'il est toujours affiché, puis rouvre l'expression
+     * alors ouverte, que la réponse du land ferme ; un échec est journalisé.
      */
     const deleteExpression = useCallback(() => { // Enveloppé dans useCallback
         if (window.confirm("Are you sure to delete expression?")) {
             const expressionId = context.currentExpression.id
-            const landId = context.currentExpression.landId
-            context.getNextExpression(expressionId, landId)
-            context.deleteExpression(expressionId)
-            context.getLand(context.currentLand.id)
-            context.getExpressions(context.currentLand.id)
+            const landId = context.currentLand.id
+            // La suivante est demandée avant la suppression, qui retire la position d'où elle se lit
+            const next = context.getNextExpression(expressionId, context.currentExpression.landId)
+                .catch(error => console.error(`Failed to open the expression after #${expressionId}`, error))
+            const deletion = context.deleteExpression(expressionId)
+                .catch(error => console.error(`Failed to delete expression #${expressionId}`, error))
+            Promise.all([next, deletion]).then(_ => {
+                // Rien à recharger si l'utilisateur a ouvert un autre land entre-temps
+                if (context.shownLandId() !== landId) {
+                    return
+                }
+                const open = context.shownExpressionId()
+                return Promise.all([context.getLand(landId), context.getExpressions(landId)])
+                    .then(_ => open !== null && open !== expressionId ? context.getExpression(open) : undefined)
+            }).catch(error => console.error(`Failed to reload land #${landId}`, error))
         }
     }, [context]) // Ajout de context comme dépendance
 
     /**
      * Récupère la version "lisible" (markdown) de l'expression depuis le contexte.
-     * Met à jour l'état local `content` et `contentChanged` si le contenu a changé.
+     * La vue n'attend pas la réponse : le texte extrait lui parvient par le contexte, qui
+     * remplace le texte de l'expression courante, et la modification est signalée d'emblée.
      */
     const getReadable = useCallback(() => { // Enveloppé dans useCallback
-        const currentContent = context.currentExpression.readable
-        const newContent = context.getReadable(context.currentExpression.id) // Renommé pour éviter la confusion avec l'état 'content'
-        const hasChanged = currentContent !== newContent
-        setContentChanged(hasChanged)
-
-        if (newContent && hasChanged) {
-            setContent(newContent)
-        }
+        context.getReadable(context.currentExpression.id)
+        setContentChanged(true)
     }, [context]) // Ajout de context comme dépendance
 
 
@@ -235,13 +242,21 @@ function Expression(props) {
 
     /**
      * Gère la suppression d'un média (image) associé à l'expression.
-     * Appelle la fonction de suppression du contexte et recharge l'expression.
+     * Appelle la fonction de suppression du contexte et, une fois la suppression aboutie, succès
+     * ou échec, recharge l'expression si elle est toujours ouverte ; un échec est journalisé.
      * @param {MouseEvent} event - L'événement clic.
      * @param {string} image - L'URL de l'image à supprimer.
      */
     const deleteMedia = (event, image) => {
+        const expressionId = context.currentExpression.id
         context.deleteMedia(image)
-        reloadExpression()
+            .catch(error => console.error(`Failed to delete media ${image}`, error))
+            .then(_ => {
+                // Rien à recharger si l'utilisateur a quitté cette expression entre-temps
+                if (context.shownExpressionId() === expressionId) {
+                    reloadExpression()
+                }
+            })
     }
 
     return <section className={"ExpressionExplorer-details" + (context.currentExpression ? " d-block" : "")} style={props.style}>

@@ -11,9 +11,19 @@ import {ConfigContext, Context} from './app/Context'
 // simulated context has the same keys as the real one, state and functions.
 const realValue = () => new ConfigContext({}).render().props.value
 
+// The functions of ConfigContext that send a request: each returns the promise of its request.
+// Context.test.js checks this list against the real context.
+export const REQUEST_FUNCTIONS = [
+    'setDb', 'getLand', 'getExpressions', 'getDomain', 'getExpression', 'deleteExpression',
+    'getPrevExpression', 'getNextExpression', 'getReadable', 'saveReadable', 'getTags', 'setTags',
+    'updateTag', 'getTaggedContent', 'getAllTaggedContent', 'deleteTaggedContent', 'tagContent',
+    'updateTagContent', 'deleteMedia',
+]
+
 /**
  * A context value for a component rendered alone: the initial state of ConfigContext, one
  * jest.fn() for each of its functions, then the overrides.
+ * A function that sends a request resolves at once, as if the server had answered.
  * notFocused answers true, as when no field has the focus: the keyboard shortcuts listen.
  * @param {object} overrides - State values or functions that replace the defaults.
  */
@@ -21,7 +31,7 @@ export const mockContext = (overrides = {}) => {
     const value = {...realValue()}
     Object.keys(value).forEach(key => {
         if (typeof value[key] === 'function') {
-            value[key] = jest.fn()
+            value[key] = REQUEST_FUNCTIONS.includes(key) ? jest.fn(() => Promise.resolve()) : jest.fn()
         }
     })
     value.notFocused = jest.fn(() => true)
@@ -37,6 +47,10 @@ export const mockContext = (overrides = {}) => {
  */
 export const renderWithContext = (ui, overrides = {}) => {
     let context = mockContext(overrides)
+    // The land and the expression in view, read from the value in place at the time of the call,
+    // as the real context reads its state
+    context.shownLandId = jest.fn(() => context.currentLand ? context.currentLand.id : null)
+    context.shownExpressionId = jest.fn(() => context.currentExpression ? context.currentExpression.id : null)
     const wrap = () => <Context.Provider value={context}>{ui}</Context.Provider>
     const result = render(wrap())
     return {
@@ -68,6 +82,12 @@ export const renderConfigContext = () => {
 
 // An answer of the server, as axios resolves it
 export const reply = data => Promise.resolve({data: data})
+
+// A refusal of the server, as axios rejects it on an error status
+export const refuse = (status, data = {error: 'refused'}) => Promise.reject(Object.assign(
+    new Error(`Request failed with status code ${status}`),
+    {response: {status: status, data: data}}
+))
 
 /**
  * An implementation for the simulated http.get or http.post: each request gets the answer of the

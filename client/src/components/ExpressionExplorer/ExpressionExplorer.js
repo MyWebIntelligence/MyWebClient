@@ -27,7 +27,8 @@ function ExpressionExplorer() {
      * Supprime toutes les expressions actuellement sélectionnées dans la liste.
      * Demande confirmation à l'utilisateur. Si confirmé, récupère les IDs des expressions
      * sélectionnées et appelle la fonction de suppression du contexte.
-     * Met ensuite à jour les données du "land" et la liste des expressions.
+     * Une fois la suppression aboutie, succès ou échec, met à jour les données du "land" et la
+     * liste des expressions, si ce land est toujours affiché ; un échec est journalisé.
      */
     const dropSelected = useCallback(_ => {
         if (selected && window.confirm("Are you sure to drop selected expressions?")) {
@@ -36,9 +37,16 @@ function ExpressionExplorer() {
             cbs.forEach(cb => {
                 ids.push(parseInt(cb.dataset.expressionid))
             })
+            const landId = context.currentLand.id
             context.deleteExpression(ids)
-            context.getLand(context.currentLand.id)
-            context.getExpressions(context.currentLand.id)
+                .catch(error => console.error(`Failed to delete expressions ${ids}`, error))
+                .then(_ => {
+                    // Rien à recharger si l'utilisateur a ouvert un autre land entre-temps
+                    if (context.shownLandId() === landId) {
+                        context.getLand(landId)
+                        context.getExpressions(landId)
+                    }
+                })
         }
     }, [context, selected]) // Ajout de context et selected comme dépendances
 

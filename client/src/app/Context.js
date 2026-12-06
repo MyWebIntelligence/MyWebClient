@@ -20,6 +20,11 @@ export const Context = React.createContext()
  * et fournit l'état global et les fonctions pour interagir avec cet état.
  * Il gère la logique de récupération des données depuis l'API backend et met à jour l'état
  * en conséquence, rendant ces données accessibles à tous les composants enfants.
+ * Chaque fonction qui émet une requête renvoie sa promesse : résolue une fois la réponse traitée
+ * et les rechargements qu'elle enchaîne terminés, rejetée si l'une de ces requêtes échoue, sauf
+ * le refus de connexion, que setDb traite (connectionError) avant de se résoudre. Sans requête à
+ * émettre (identifiant null), elle renvoie une promesse déjà résolue. Les fonctions de filtre et
+ * de pagination ne renvoient rien.
  */
 export class ConfigContext extends Component {
     constructor(props) {
@@ -88,7 +93,7 @@ export class ConfigContext extends Component {
 
         if (dbPath) {
             localStorage.setItem('dbFile', dbPath.toString())
-            http.post('/api/connect', {db: dbPath.toString()}).then(res => {
+            return http.post('/api/connect', {db: dbPath.toString()}).then(res => {
                 if (!latest()) {
                     return
                 }
@@ -96,9 +101,10 @@ export class ConfigContext extends Component {
                 // « / » ou « /. » désigne ainsi la même base que son nom seul
                 const database = res.data && res.data.database
                 const connected = typeof database === 'string' && database !== ''
+                let loading = Promise.resolve()
                 if (connected) {
                     setDatabase(database)
-                    http.get(`/api/lands`).then(res => {
+                    loading = http.get(`/api/lands`).then(res => {
                         if (!latest()) {
                             return
                         }
@@ -112,7 +118,7 @@ export class ConfigContext extends Component {
                             taggedContent: [],
                             allTaggedContent: null,
                         })
-                        this.getLand(res.data[0].id)
+                        return this.getLand(res.data[0].id)
                     })
                 } else {
                     this.setState({
@@ -125,6 +131,7 @@ export class ConfigContext extends Component {
                 this.setState({
                     isConnected: connected,
                 })
+                return loading
             }, _ => {
                 if (!latest()) {
                     return
@@ -139,6 +146,7 @@ export class ConfigContext extends Component {
         } else {
             localStorage.removeItem('dbFile')
             this.setState(this.initialState)
+            return Promise.resolve()
         }
     }
 
@@ -165,6 +173,7 @@ export class ConfigContext extends Component {
                 taggedContent: [],
                 allTaggedContent: null,
             })
+            return Promise.resolve()
         } else {
             const switchingLand = !(this.state.currentLand && (this.state.currentLand.id === id))
             const relevance = switchingLand ? DEFAULT_RELEVANCE : this.state.currentRelevance
@@ -177,7 +186,7 @@ export class ConfigContext extends Component {
                 maxDepth: depth,
             }
 
-            http.get(`/api/land?${qs.stringify(params)}`).then(res => {
+            return http.get(`/api/land?${qs.stringify(params)}`).then(res => {
                 console.log(`Loaded land #${id}`)
                 this.setState({
                     currentDomain: null,
@@ -200,8 +209,7 @@ export class ConfigContext extends Component {
                         taggedContent: [],
                         allTaggedContent: null,
                     })
-                    this.getExpressions(land.id)
-                    this.getTags(land.id)
+                    return Promise.all([this.getExpressions(land.id), this.getTags(land.id)])
                 }
             })
         }
@@ -223,7 +231,7 @@ export class ConfigContext extends Component {
             sortColumn: this.state.sortColumn,
             sortOrder: this.state.sortOrder,
         }
-        http.get(`/api/expressions?${qs.stringify(params)}`).then(res => {
+        return http.get(`/api/expressions?${qs.stringify(params)}`).then(res => {
             console.log(`Loaded expressions from land #${landId}`)
             this.setState({
                 isLoadingExpressions: false,
@@ -240,8 +248,9 @@ export class ConfigContext extends Component {
     getDomain = id => {
         if (id === null) {
             this.setState({currentDomain: null})
+            return Promise.resolve()
         } else {
-            http.get(`/api/domain?id=${id}`).then(res => {
+            return http.get(`/api/domain?id=${id}`).then(res => {
                 console.log(`Loaded domain #${id}`)
                 this.setState({currentDomain: res.data, currentDomainTS: this.ts()})
             })
@@ -259,11 +268,12 @@ export class ConfigContext extends Component {
                 currentExpression: null,
                 taggedContent: []
             })
+            return Promise.resolve()
         } else {
-            http.get(`/api/expression?id=${id}`).then(res => {
+            return http.get(`/api/expression?id=${id}`).then(res => {
                 console.log(`Loaded expression #${id}`)
                 this.setState({currentExpression: res.data, currentExpressionTS: this.ts()})
-                this.getTaggedContent({expressionId: id})
+                return this.getTaggedContent({expressionId: id})
             })
         }
     }
@@ -277,7 +287,7 @@ export class ConfigContext extends Component {
     deleteExpression = id => {
         this.setState({isLoadingExpressions: true})
         const ids = {id: id}
-        http.post(`/api/deleteExpression`, ids).then(_ => {
+        return http.post(`/api/deleteExpression`, ids).then(_ => {
             console.log(`Loaded expression #${id}`)
         })
     }
@@ -296,11 +306,11 @@ export class ConfigContext extends Component {
             sortColumn: this.state.sortColumn,
             sortOrder: this.state.sortOrder,
         }
-        http.get(`/api/prev?${qs.stringify(params)}`).then(res => {
+        return http.get(`/api/prev?${qs.stringify(params)}`).then(res => {
             if (res.data !== null) {
                 console.log(`Prev expression is #${res.data}`)
             }
-            this.getExpression(res.data)
+            return this.getExpression(res.data)
         })
     }
 
@@ -318,11 +328,11 @@ export class ConfigContext extends Component {
             sortColumn: this.state.sortColumn,
             sortOrder: this.state.sortOrder,
         }
-        http.get(`/api/next?${qs.stringify(params)}`).then(res => {
+        return http.get(`/api/next?${qs.stringify(params)}`).then(res => {
             if (res.data !== null) {
                 console.log(`Next expression is #${res.data}`)
             }
-            this.getExpression(res.data)
+            return this.getExpression(res.data)
         })
     }
 
@@ -378,9 +388,10 @@ export class ConfigContext extends Component {
      * Récupère la version "lisible" (markdown converti) d'une expression.
      * Met à jour l'état de l'expression courante avec ce contenu.
      * @param {number} expressionId - L'ID de l'expression.
+     * @returns {Promise} Résolue avec le texte extrait.
      */
     getReadable = expressionId => {
-        http.get(`/api/readable?id=${expressionId}&includeLinks=true&includeMedia=true`).then(res => {
+        return http.get(`/api/readable?id=${expressionId}&includeLinks=true&includeMedia=true`).then(res => {
             this.setState(state => {
                 const expression = state.currentExpression
                 expression.readable = res.data
@@ -397,9 +408,10 @@ export class ConfigContext extends Component {
      * Sauvegarde la version "lisible" (markdown) d'une expression.
      * @param {number} expressionId - L'ID de l'expression.
      * @param {string} content - Le contenu markdown à sauvegarder.
+     * @returns {Promise} Résolue avec la réponse du serveur.
      */
     saveReadable = (expressionId, content) => {
-        http.post(`/api/readable`, {
+        return http.post(`/api/readable`, {
             id: expressionId,
             content: content
         }).then(res => res.data)
@@ -444,8 +456,9 @@ export class ConfigContext extends Component {
     getTags = landId => {
         if (landId === null) {
             this.setState({tags: []})
+            return Promise.resolve()
         } else {
-            http.get(`/api/tags?${qs.stringify({landId: landId})}`).then(res => {
+            return http.get(`/api/tags?${qs.stringify({landId: landId})}`).then(res => {
                 console.log(`Loaded tags from land #${landId}`)
                 this.setState({tags: res.data})
             })
@@ -485,20 +498,23 @@ export class ConfigContext extends Component {
             })
         }
 
+        let saving = Promise.resolve()
         if (tagsHaveChanged(this.state.tags, tags, 0)) {
-            http.post(`/api/tags`, {
+            saving = http.post(`/api/tags`, {
                 landId: this.state.currentLand.id,
                 tags: tags
             }).then(_ => {
                 console.log("Tags saved")
-                this.getTags(this.state.currentLand.id)
+                const reloads = [this.getTags(this.state.currentLand.id)]
                 if (this.state.currentExpression !== null) {
-                    this.getTaggedContent({expressionId: this.state.currentExpression.id})
+                    reloads.push(this.getTaggedContent({expressionId: this.state.currentExpression.id}))
                 }
+                return Promise.all(reloads)
             })
         }
 
         this.setState({tags: tags})
+        return saving
     }
 
     /**
@@ -507,14 +523,13 @@ export class ConfigContext extends Component {
      * @param {object} tag - L'objet tag contenant id, name, et color.
      */
     updateTag = tag => {
-        http.post('/api/updateTag', {
+        return http.post('/api/updateTag', {
             id: tag.id,
             name: tag.name,
             color: tag.color,
         }).then(res => {
             console.log(`Updated tag #${tag.id}`)
-            this.getTags(this.state.currentLand.id)
-            return res.data
+            return this.getTags(this.state.currentLand.id).then(_ => res.data)
         })
     }
 
@@ -526,9 +541,10 @@ export class ConfigContext extends Component {
     getTaggedContent = params => {
         if (params === null) {
             this.setState({taggedContent: []})
+            return Promise.resolve()
         } else {
             const param = qs.stringify(params)
-            http.get(`/api/taggedContent?${param}`).then(res => {
+            return http.get(`/api/taggedContent?${param}`).then(res => {
                 console.log(`Loaded tagged content for ${param}`)
                 this.setState({taggedContent: res.data})
             })
@@ -543,9 +559,10 @@ export class ConfigContext extends Component {
     getAllTaggedContent = params => {
         if (params === null) {
             this.setState({allTaggedContent: null})
+            return Promise.resolve()
         } else {
             const param = qs.stringify(params)
-            http.get(`/api/taggedContent?${param}`).then(res => {
+            return http.get(`/api/taggedContent?${param}`).then(res => {
                 console.log(`Loaded tagged content for ${param}`)
                 this.setState({allTaggedContent: res.data, allTaggedContentTS: this.ts()})
             })
@@ -560,11 +577,11 @@ export class ConfigContext extends Component {
      * @param {boolean} [reloadAll=false] - Si vrai, recharge tout le contenu taggé du "land".
      */
     deleteTaggedContent = (taggedContentId, reloadAll = false) => {
-        http.post(`/api/deleteTaggedContent`, {id: taggedContentId}).then(_ => {
+        return http.post(`/api/deleteTaggedContent`, {id: taggedContentId}).then(_ => {
             if (reloadAll === true) {
-                this.getAllTaggedContent({landId: this.state.currentLand.id})
+                return this.getAllTaggedContent({landId: this.state.currentLand.id})
             } else {
-                this.getTaggedContent({expressionId: this.state.currentExpression.id})
+                return this.getTaggedContent({expressionId: this.state.currentExpression.id})
             }
         })
     }
@@ -607,7 +624,7 @@ export class ConfigContext extends Component {
      * @param {number} end - L'index de fin de la sélection.
      */
     tagContent = (tagId, expressionId, text, start, end) => {
-        http.post('/api/tagContent', {
+        return http.post('/api/tagContent', {
             tagId: tagId,
             expressionId: expressionId,
             text: text,
@@ -617,10 +634,14 @@ export class ConfigContext extends Component {
             if (res.data && (res.data === true || res.data.id || res.data.message)) {
                 console.log(`Saved tagged content`);
                 // On force le rafraîchissement en réinitialisant taggedContent à [] avant de recharger
-                this.setState({taggedContent: []}, () => {
-                    this.getTaggedContent({expressionId: expressionId});
-                    // Forcer le rechargement de l'expression pour que TaggedContent se rafraîchisse
-                    this.getExpression(expressionId);
+                return new Promise(resolve => {
+                    this.setState({taggedContent: []}, () => {
+                        resolve(Promise.all([
+                            this.getTaggedContent({expressionId: expressionId}),
+                            // Forcer le rechargement de l'expression pour que TaggedContent se rafraîchisse
+                            this.getExpression(expressionId),
+                        ]));
+                    });
                 });
             }
         })
@@ -634,7 +655,7 @@ export class ConfigContext extends Component {
      * @param {boolean} [reloadAll=false] - Si vrai, recharge tout le contenu taggé du "land".
      */
     updateTagContent = (contentId, tagId, text, reloadAll = false) => {
-        http.post('/api/updateTagContent', {
+        return http.post('/api/updateTagContent', {
             contentId: contentId,
             tagId: tagId,
             text: text,
@@ -646,12 +667,13 @@ export class ConfigContext extends Component {
                 params.tagId = this.state.currentTagFilter
             }
 
+            let reload
             if (reloadAll === true) {
-                this.getAllTaggedContent({landId: this.state.currentLand.id, ...params})
+                reload = this.getAllTaggedContent({landId: this.state.currentLand.id, ...params})
             } else {
-                this.getTaggedContent({expressionId: this.state.currentExpression.id, ...params})
+                reload = this.getTaggedContent({expressionId: this.state.currentExpression.id, ...params})
             }
-            return res.data
+            return reload.then(_ => res.data)
         })
     }
 
@@ -663,16 +685,24 @@ export class ConfigContext extends Component {
     // Vérifie si aucun champ input ou textarea n'a le focus.
     notFocused = _ => document.querySelectorAll('input:focus, textarea:focus').length === 0
 
+    // Le land et l'expression affichés à cet instant. Une vue les lit à la réponse d'une écriture
+    // qu'elle a demandée : la valeur du contexte qu'elle tient date de la demande, et la vue a pu
+    // être démontée depuis.
+    shownLandId = _ => this.state.currentLand ? this.state.currentLand.id : null
+    shownExpressionId = _ => this.state.currentExpression ? this.state.currentExpression.id : null
+
     /**
      * Supprime un média (image) associé à l'expression courante.
      * @param {string} image - L'URL du média à supprimer.
      */
     deleteMedia = (image) => {
-        http.post('/api/deleteMedia', {
-            expressionId: this.state.currentExpression.id,
+        // Lu avant la requête : l'expression a pu être fermée quand la réponse arrive
+        const expressionId = this.state.currentExpression.id
+        return http.post('/api/deleteMedia', {
+            expressionId: expressionId,
             url: image,
         }).then(res => {
-            console.log(`Deleted expression #${this.state.currentExpression.id} media ${image}`)
+            console.log(`Deleted expression #${expressionId} media ${image}`)
             return res
         })
     }
@@ -707,6 +737,8 @@ export class ConfigContext extends Component {
             deleteTaggedContent: this.deleteTaggedContent,
             categorizeTaggedContent: this.categorizeTaggedContent,
             notFocused: this.notFocused,
+            shownLandId: this.shownLandId,
+            shownExpressionId: this.shownExpressionId,
             setTagFilter: this.setTagFilter,
             deleteMedia: this.deleteMedia,
         }

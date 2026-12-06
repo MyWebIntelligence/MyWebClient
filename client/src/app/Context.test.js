@@ -5,7 +5,7 @@
 
 import qs from 'qs'
 import http, {setDatabase} from './http'
-import {flushPromises, renderConfigContext, reply, route} from '../testUtils'
+import {REQUEST_FUNCTIONS, flushPromises, refuse, renderConfigContext, reply, route} from '../testUtils'
 
 jest.mock('./http', () => ({
     __esModule: true,
@@ -621,4 +621,176 @@ test('setSortColumn toggles order on same column', async () => {
         {sortColumn: 'e.title', sortOrder: '-1'},
         {sortColumn: 'e.relevance', sortOrder: '-1'},
     ])
+})
+
+// Promises returned by the operations
+
+test('every http operation returns a promise', async () => {
+    const context = await connect()
+    context().getExpression(7)
+    await flushPromises()
+    // From here every request stays pending: only what each operation returns is read
+    http.get.mockReset()
+    http.post.mockReset()
+    http.get.mockImplementation(route({}))
+    http.post.mockImplementation(route({}))
+    const renamed = clone(TREE)
+    renamed[0].name = 'renamed'
+    const sending = {
+        getLand: () => context().getLand(1),
+        getExpressions: () => context().getExpressions(1),
+        getDomain: () => context().getDomain(3),
+        getExpression: () => context().getExpression(7),
+        deleteExpression: () => context().deleteExpression(7),
+        getPrevExpression: () => context().getPrevExpression(7, 1),
+        getNextExpression: () => context().getNextExpression(7, 1),
+        getReadable: () => context().getReadable(7),
+        saveReadable: () => context().saveReadable(7, 'edited text'),
+        getTags: () => context().getTags(1),
+        setTags: () => context().setTags(renamed),
+        updateTag: () => context().updateTag({id: 2, name: 'renamed', color: '#00ff00'}),
+        getTaggedContent: () => context().getTaggedContent({expressionId: 7}),
+        getAllTaggedContent: () => context().getAllTaggedContent({landId: 1}),
+        deleteTaggedContent: () => context().deleteTaggedContent(9),
+        tagContent: () => context().tagContent(2, 7, 'some text', 4, 13),
+        updateTagContent: () => context().updateTagContent(11, 2, 'new text'),
+        deleteMedia: () => context().deleteMedia('https://example.org/a.png'),
+        setDb: () => context().setDb('mwi.db'),
+    }
+    const isPromise = calls => Object.fromEntries(Object.keys(calls).map(name => [name, calls[name]() instanceof Promise]))
+    const allTrue = calls => Object.fromEntries(Object.keys(calls).map(name => [name, true]))
+
+    expect(Object.keys(sending).sort()).toEqual([...REQUEST_FUNCTIONS].sort())
+    expect(isPromise(sending)).toEqual(allTrue(sending))
+    // One request each
+    expect(http.get.mock.calls.length + http.post.mock.calls.length).toBe(19)
+
+    // Without a request to send, the promise is already resolved
+    http.get.mockClear()
+    http.post.mockClear()
+    const silent = {
+        'getLand(null)': () => context().getLand(null),
+        'getDomain(null)': () => context().getDomain(null),
+        'getExpression(null)': () => context().getExpression(null),
+        'getTags(null)': () => context().getTags(null),
+        'getTaggedContent(null)': () => context().getTaggedContent(null),
+        'getAllTaggedContent(null)': () => context().getAllTaggedContent(null),
+        'setTags(unchanged)': () => context().setTags(context().tags),
+        'setDb(null)': () => context().setDb(null),
+    }
+    const settled = {}
+    Object.keys(silent).forEach(name => {
+        settled[name] = false
+        const returned = silent[name]()
+        if (returned instanceof Promise) {
+            returned.then(() => { settled[name] = true })
+        }
+    })
+    await flushPromises()
+
+    expect(settled).toEqual(allTrue(silent))
+    expect(http.get).not.toHaveBeenCalled()
+    expect(http.post).not.toHaveBeenCalled()
+})
+
+test('the returned promise settles after the reloads it chains', async () => {
+    const context = await connect()
+    context().getExpression(7)
+    await flushPromises()
+    http.post.mockImplementation(route({
+        '/api/connect': () => reply({database: 'mwi.db'}),
+        '/api/tags': () => reply(true),
+        '/api/updateTag': () => reply(true),
+        '/api/deleteTaggedContent': () => reply(true),
+        '/api/tagContent': () => reply({id: 12, message: 'Tagged content created successfully'}),
+        '/api/updateTagContent': () => reply(true),
+    }))
+    const renamed = clone(TREE)
+    renamed[0].name = 'renamed'
+    // Each operation, and the path of a load it chains, whose answers the test holds back: an
+    // operation that chains several loads comes once for each
+    const operations = {
+        getLand: [() => context().getLand(2), '/api/tags'],
+        'getLand, list': [() => context().getLand(1), '/api/expressions'],
+        getExpression: [() => context().getExpression(7), '/api/taggedContent'],
+        getPrevExpression: [() => context().getPrevExpression(7, 1), '/api/taggedContent'],
+        getNextExpression: [() => context().getNextExpression(7, 1), '/api/taggedContent'],
+        setTags: [() => context().setTags(renamed), '/api/tags'],
+        'setTags, tagged content': [() => context().setTags(renamed), '/api/taggedContent'],
+        updateTag: [() => context().updateTag({id: 2, name: 'renamed', color: '#00ff00'}), '/api/tags'],
+        deleteTaggedContent: [() => context().deleteTaggedContent(9), '/api/taggedContent'],
+        tagContent: [() => context().tagContent(2, 7, 'some text', 4, 13), '/api/taggedContent'],
+        'tagContent, expression': [() => context().tagContent(2, 7, 'some text', 4, 13), '/api/expression'],
+        updateTagContent: [() => context().updateTagContent(11, 2, 'new text'), '/api/taggedContent'],
+        setDb: [() => context().setDb('mwi.db'), '/api/tags'],
+    }
+    const seen = {}
+    for (const name of Object.keys(operations)) {
+        const [operation, path] = operations[name]
+        const held = []
+        const answers = {...engine(), '/api/prev': () => reply(6), '/api/next': () => reply(8)}
+        http.get.mockImplementation(route({
+            ...answers,
+            [path]: (body, url) => new Promise(resolve => held.push(() => resolve(answers[path](body, url)))),
+        }))
+        let settled = false
+        const returned = operation()
+        returned.then(() => { settled = true })
+        await flushPromises()
+        seen[name] = {held: held.length > 0, settledWhileHeld: settled}
+        for (let round = 0; round < 3 && !settled; round++) {
+            held.splice(0).forEach(release => release())
+            await flushPromises()
+        }
+        seen[name].settledOnceReleased = settled
+    }
+
+    const expected = {held: true, settledWhileHeld: false, settledOnceReleased: true}
+    expect(seen).toEqual(Object.fromEntries(Object.keys(operations).map(name => [name, expected])))
+})
+
+test('deleteExpression resolves after server reply', async () => {
+    let answer
+    http.post.mockImplementation(route({'/api/deleteExpression': () => new Promise(resolve => { answer = resolve })}))
+    const {context} = renderConfigContext()
+    let settled = false
+
+    const deleting = context().deleteExpression(7).then(() => { settled = true })
+    await flushPromises()
+
+    expect(settled).toBe(false)
+    answer({data: true})
+    await deleting
+    expect(settled).toBe(true)
+})
+
+test('saveReadable resolves with server answer', async () => {
+    acceptPosts('/api/readable')
+    const {context} = renderConfigContext()
+
+    await expect(context().saveReadable(7, 'edited text')).resolves.toBe(true)
+})
+
+test('getReadable resolves with the extracted text', async () => {
+    http.get.mockImplementation(route({...engine(), '/api/readable': () => reply('extracted text')}))
+    const {context} = renderConfigContext()
+    context().getExpression(7)
+    await flushPromises()
+
+    await expect(context().getReadable(7)).resolves.toBe('extracted text')
+})
+
+test('rejected request rejects the returned promise', async () => {
+    const context = await connect()
+    http.get.mockImplementation(route({
+        ...engine(),
+        '/api/expressions': () => refuse(500),
+        // The expression answers, the load of its tagged content fails
+        '/api/taggedContent': () => refuse(503),
+    }))
+    http.post.mockImplementation(route({'/api/deleteExpression': () => refuse(403)}))
+
+    await expect(context().getExpressions(1)).rejects.toMatchObject({response: {status: 500}})
+    await expect(context().deleteExpression(7)).rejects.toMatchObject({response: {status: 403}})
+    await expect(context().getExpression(7)).rejects.toMatchObject({response: {status: 503}})
 })

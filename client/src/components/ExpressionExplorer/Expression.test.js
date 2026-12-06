@@ -6,9 +6,9 @@
 // fige un défaut porte l'identifiant du constat.
 
 import React from 'react'
-import {fireEvent} from '@testing-library/react'
+import {act, fireEvent} from '@testing-library/react'
 import Expression from './Expression'
-import {renderWithContext} from '../../testUtils'
+import {flushPromises, refuse, renderWithContext} from '../../testUtils'
 
 const EXPRESSION = {
     id: 7, landId: 1, domainId: 3, domainName: 'example.org', title: 'Seven', description: 'About seven',
@@ -52,6 +52,10 @@ beforeEach(() => {
 
 afterEach(() => {
     window.confirm.mockRestore()
+    // Restored here, so that a failing test leaves the console of the next one alone
+    if (console.error.mockRestore) {
+        console.error.mockRestore()
+    }
     delete window.getSelection
 })
 
@@ -141,7 +145,7 @@ test('e key toggles edit mode', () => {
     expect(readView(container)).not.toBeNull()
 })
 
-test('d key deletes outside edit mode (defect CLI-046)', () => {
+test('d key deletes outside edit mode (defect CLI-046)', async () => {
     const {container, context} = render()
 
     // The Delete button is disabled outside edit mode; the key is not
@@ -153,23 +157,98 @@ test('d key deletes outside edit mode (defect CLI-046)', () => {
         next: context().getNextExpression.mock.calls,
         deleted: context().deleteExpression.mock.calls,
     }).toEqual({next: [[7, 1]], deleted: [[7]]})
+    await flushPromises()
 })
 
-test('delete reloads land and list without waiting (defect CLI-044)', () => {
+test('delete expression reloads after delete settles', async () => {
+    let answer
     const {container, context} = render({
-        // A deletion the server has not answered yet
-        deleteExpression: jest.fn(() => new Promise(() => {})),
+        // A deletion that the server answers when the test says so
+        deleteExpression: jest.fn(() => new Promise(resolve => { answer = resolve })),
     })
+    const reloads = () => ({land: context().getLand.mock.calls, list: context().getExpressions.mock.calls})
     fireEvent.click(button(container, 'Edit'))
 
     fireEvent.click(button(container, 'Delete'))
 
-    expect(context().deleteExpression.mock.calls).toEqual([[7]])
-    // The land and the list load again at once, before the deletion settles
+    // The next expression is asked for before the deletion
+    expect({next: context().getNextExpression.mock.calls, deleted: context().deleteExpression.mock.calls})
+        .toEqual({next: [[7, 1]], deleted: [[7]]})
+    expect(context().getNextExpression.mock.invocationCallOrder[0])
+        .toBeLessThan(context().deleteExpression.mock.invocationCallOrder[0])
+    // Nothing loads again while the deletion has no answer
+    await flushPromises()
+    expect(reloads()).toEqual({land: [], list: []})
+
+    answer(true)
+    await flushPromises()
+
+    expect(reloads()).toEqual({land: [[1]], list: [[1]]})
+})
+
+test('delete media reloads after delete settles', async () => {
+    let answer
+    const {container, context} = render({
+        deleteMedia: jest.fn(() => new Promise(resolve => { answer = resolve })),
+    })
+
+    // The trash icon of the first image
+    fireEvent.click(container.querySelector('.carousel .fa-trash'))
+
+    expect(context().deleteMedia.mock.calls).toEqual([['https://example.org/a.png']])
+    await flushPromises()
+    expect(context().getExpression).not.toHaveBeenCalled()
+
+    await act(async () => {
+        answer(true)
+        await flushPromises()
+    })
+
+    expect(context().getExpression.mock.calls).toEqual([[7]])
+})
+
+test('media deletion answered after leaving the expression reloads nothing', async () => {
+    let answer
+    const {container, context, updateContext} = render({
+        deleteMedia: jest.fn(() => new Promise(resolve => { answer = resolve })),
+    })
+    fireEvent.click(container.querySelector('.carousel .fa-trash'))
+
+    // The user opens expression 8 before the server answers
+    updateContext({currentExpression: {...EXPRESSION, id: 8, title: 'Eight'}, currentExpressionTS: 2})
+    await act(async () => {
+        answer(true)
+        await flushPromises()
+    })
+
+    // Expression 7, left, is not opened again
+    expect(context().getExpression).not.toHaveBeenCalled()
+})
+
+test('failed deletions are logged then the views reload', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {})
+    const {container, context} = render({
+        deleteExpression: jest.fn(() => refuse(403)),
+        deleteMedia: jest.fn(() => refuse(500)),
+    })
+    fireEvent.click(button(container, 'Edit'))
+
+    fireEvent.click(button(container, 'Delete'))
+    fireEvent.click(container.querySelector('.carousel .fa-trash'))
+    await act(async () => {
+        await flushPromises()
+    })
+
+    // Each failure is logged, nothing else; the land, the list and the expression load again
+    expect(console.error.mock.calls.map(([message, error]) => [message, error && error.response ? error.response.status : error])).toEqual([
+        ['Failed to delete expression #7', 403],
+        ['Failed to delete media https://example.org/a.png', 500],
+    ])
     expect({
         land: context().getLand.mock.calls,
         list: context().getExpressions.mock.calls,
-    }).toEqual({land: [[1]], list: [[1]]})
+        expression: context().getExpression.mock.calls,
+    }).toEqual({land: [[1]], list: [[1]], expression: [[7]]})
 })
 
 test('r key extracts outside edit mode (defect CLI-046)', () => {
@@ -196,7 +275,7 @@ test('s key saves outside edit mode (defect CLI-046)', () => {
 })
 
 test('readabilize flags change without waiting (defect CLI-045)', () => {
-    // getReadable returns nothing, as the context does: the view reads undefined as the new text
+    // The view does not wait for the extracted text: it only reaches the view through the context
     const {container, context} = render()
     fireEvent.click(button(container, 'Edit'))
 
