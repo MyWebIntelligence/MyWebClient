@@ -246,7 +246,7 @@ Une seule commande lance les tests du serveur puis, s'ils passent, ceux de l'int
 yarn test
 ```
 
-Les tests du serveur utilisent le lanceur de tests intégré à Node.js (version 20 ou suivante), sans dépendance supplémentaire. Ils travaillent sur des bases temporaires, créées dans le dossier temporaire du système, et démarrent le serveur sur l'adresse locale `127.0.0.1`. Deux fichiers, `server/test/launch.test.js` et `server/test/login-input.test.js`, lancent le vrai point d'entrée par `node`, sur `127.0.0.1` et sur un port que le système choisit (`PORT=0`) ; `launch.test.js` le lance aussi une fois sur l'adresse `::1`. `server/test/deploy-files.test.js` lit les Dockerfiles et les fichiers Compose, sans rien construire.
+Les tests du serveur utilisent le lanceur de tests intégré à Node.js (version 20 ou suivante), sans dépendance supplémentaire. Ils travaillent sur des bases temporaires, créées dans le dossier temporaire du système, et démarrent le serveur sur l'adresse locale `127.0.0.1`. Deux fichiers, `server/test/launch.test.js` et `server/test/login-input.test.js`, lancent le vrai point d'entrée par `node`, sur `127.0.0.1` et sur un port que le système choisit (`PORT=0`) ; `launch.test.js` le lance aussi une fois sur l'adresse `::1`. `server/test/accounts.test.js` lance la commande des comptes par `node`, sur une base des comptes temporaire. `server/test/deploy-files.test.js` lit les Dockerfiles et les fichiers Compose, sans rien construire.
 
 Les tests de l'interface (jest, par `react-scripts test`) se lancent aussi seuls, suivis au besoin d'un motif de chemin (`src/app`, par exemple) :
 
@@ -283,7 +283,25 @@ Pour fournir le mot de passe :
     node server/src/initAdmin.js MonMotDePasseSecret
     ```
 
-**Mot de passe perdu.** L'interface n'offre pas de lien « mot de passe oublié » et le serveur n'envoie aucun e-mail : la récupération par e-mail n'existe plus. Ce serveur n'a pas non plus de commande pour changer un mot de passe.
+**Mot de passe perdu.** L'interface n'offre pas de lien « mot de passe oublié » et le serveur n'envoie aucun e-mail : la récupération par e-mail n'existe plus. Un mot de passe se change sur le poste qui tient la base des comptes, par `yarn accounts passwd` (voir ci-dessous).
+
+**Gérer les comptes.** La commande `yarn accounts`, ou `node server/src/accounts.js`, crée un compte, change son mot de passe ou lève son blocage, que le serveur tourne ou non :
+
+```bash
+yarn accounts create <nom> <e-mail> [--role user|admin]
+yarn accounts passwd <nom>
+yarn accounts unblock <nom>
+```
+
+* `create` crée un compte, de rôle `user` par défaut, ou `admin` avec `--role admin`. Un nom ou une adresse e-mail qui désigne déjà un compte, comme nom ou comme adresse, est refusé.
+* `passwd` change le mot de passe d'un compte, désigné par son nom ou par son adresse e-mail, comme à la connexion.
+* `unblock` lève le blocage d'un compte, échu ou non, et remet à zéro son compteur d'échecs.
+
+Le mot de passe ne se donne jamais en argument, que la liste des processus montrerait : la commande lit la première ligne de son entrée standard. Dans un terminal, elle l'invite à le saisir, sans écho ; hors terminal, cette ligne arrive par un tube ou une redirection. Il compte 8 caractères au moins, dont une minuscule, une majuscule, un chiffre et un caractère autre (ponctuation, espace, lettre accentuée) ; un mot de passe plus faible est refusé, et rien n'est écrit. Il n'est jamais affiché.
+
+La commande sort avec le code 0 quand l'opération est faite ; 1 quand elle est refusée, avec un message sur la sortie d'erreur (compte inconnu ou déjà présent, mot de passe trop faible, saisie interrompue par Ctrl+C, base des comptes inutilisable) ; 2 pour une commande mal formée, sans ouvrir la base. Elle travaille sur la base de `ADMIN_DB_PATH`, lue comme pour le serveur dans l'environnement ou dans le fichier `.env` (celui du dossier de lancement, ou celui que nomme `DOTENV_CONFIG_PATH`) : lancez-la depuis le dossier du serveur, ou avec la même variable. Avec Docker Compose, lancez-la dans le conteneur, qui fixe déjà `ADMIN_DB_PATH` : `docker compose -f docker-compose.prod.yml exec mywebclient node server/src/accounts.js passwd admin`.
+
+Un mot de passe changé ne ferme pas les sessions déjà ouvertes : un jeton émis reste valable jusqu'à son expiration, sept jours au plus. Pour les fermer, changez `JWT_SECRET`.
 
 **Connexion.** Un identifiant inconnu et un mot de passe faux reçoivent la même réponse, une erreur 401. Au cinquième mot de passe faux d'affilée, le compte est bloqué une heure (erreur 403) ; à l'échéance, son compteur d'échecs repart de zéro. Au-delà de 10 tentatives par minute depuis une même adresse (`AUTH_RATE_LIMIT_MAX` et `AUTH_RATE_LIMIT_WINDOW_MS`), le serveur répond par une erreur 429 jusqu'à la fin de la minute, sans lire la base des comptes. La déconnexion (`POST /api/auth/logout`, réponse 204) ne garde aucun état sur le serveur : un jeton reste valable jusqu'à son expiration, sept jours au plus ; pour fermer toutes les sessions, changez `JWT_SECRET` (voir les rôles, sous [Connexion à une base](#connexion-à-une-base)).
 

@@ -20,6 +20,11 @@ test("the start script runs plain node on the entry point", () => {
     assert.equal(pkg.scripts.server, "node server/src/initAdmin.js && nodemon server/src/start.js")
 })
 
+test("the accounts script runs the accounts command with plain node", () => {
+    // yarn passes the arguments that follow on: yarn accounts passwd admin
+    assert.equal(pkg.scripts.accounts, "node server/src/accounts.js")
+})
+
 test("the test script runs the server tests, then the interface tests without watch mode", () => {
     // Without CI, react-scripts test waits for changes instead of ending
     assert.equal(pkg.scripts.test, "node --test --test-reporter=tap server/test/*.test.js && CI=true yarn --cwd client test")

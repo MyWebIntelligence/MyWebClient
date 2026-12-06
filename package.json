@@ -8,6 +8,7 @@
     "client": "cd client && NODE_OPTIONS=--openssl-legacy-provider yarn start",
     "start": "node server/src/start.js",
     "server": "node server/src/initAdmin.js && nodemon server/src/start.js",
+    "accounts": "node server/src/accounts.js",
     "standalone": "concurrently --kill-others-on-fail \"yarn server\" \"yarn client\"",
     "test": "node --test --test-reporter=tap server/test/*.test.js && CI=true yarn --cwd client test"
   },

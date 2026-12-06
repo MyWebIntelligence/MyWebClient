@@ -27,9 +27,9 @@ import { fileURLToPath } from "node:url"
 const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 const serverSrc = path.join(repoRoot, "server", "src")
 
-// Members of process that server/src uses besides env: initAdmin.js (argv, exit) and start.js
-// (exit, on, off, kill, pid).
-const USED_MEMBERS = ["argv", "exit", "kill", "off", "on", "pid"]
+// Members of process that server/src uses besides env: initAdmin.js (argv, exit), start.js (exit,
+// on, off, kill, pid) and accounts.js (argv, exit, stdin).
+const USED_MEMBERS = ["argv", "exit", "kill", "off", "on", "pid", "stdin"]
 const admitted = new RegExp(`^process\\.(?:env\\.[A-Za-z_]|(?:${USED_MEMBERS.join("|")})\\b)`)
 
 // What may come before a slash that opens a regular expression literal rather than a division: an
