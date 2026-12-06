@@ -1,0 +1,624 @@
+// Fichier: client/src/app/Context.test.js
+// Description: Tests de caractérisation de ConfigContext : pour chaque opération, la requête
+// émise et l'état qui en résulte. Le client HTTP partagé (http.js) est simulé ; les réponses
+// imitent celles du serveur. Un test qui fige un défaut porte l'identifiant du constat.
+
+import qs from 'qs'
+import http, {setDatabase} from './http'
+import {flushPromises, renderConfigContext, reply, route} from '../testUtils'
+
+jest.mock('./http', () => ({
+    __esModule: true,
+    default: {get: jest.fn(), post: jest.fn()},
+    setDatabase: jest.fn(),
+}))
+
+const clone = value => JSON.parse(JSON.stringify(value))
+const query = url => qs.parse(url.split('?')[1])
+const pick = (object, keys) => Object.fromEntries(keys.map(key => [key, object[key]]))
+// The URLs of the GET requests sent so far
+const gets = () => http.get.mock.calls.map(([url]) => url)
+
+// What the server answers, with the shapes of its routes: the land list carries ids and names
+// only, /api/land the count of the expressions that pass the filters.
+const LANDS = [{id: 1, name: 'first land'}, {id: 2, name: 'second land'}]
+const land = (id, expressionCount) => ({id: id, name: `land ${id}`, description: 'synthetic', expressionCount: expressionCount})
+const EXPRESSIONS = [{id: 7, title: 'seven', domainId: 3, domainName: 'example.org', relevance: 2, tagCount: 1}]
+const TREE = [{id: 1, name: 'parent', color: '#000000', children: [{id: 2, name: 'child', color: '#000000', children: []}]}]
+const EXPRESSION = {id: 7, landId: 1, title: 'seven', readable: 'old text', images: null}
+const TAGGED = [{id: 9, tag_id: 2, expression_id: 7, text: 'excerpt'}]
+
+const engine = (count = 120) => ({
+    '/api/lands': () => reply(clone(LANDS)),
+    '/api/land': (body, url) => reply(land(Number(query(url).id), count)),
+    '/api/expressions': () => reply(clone(EXPRESSIONS)),
+    '/api/tags': () => reply(clone(TREE)),
+    '/api/expression': (body, url) => reply({...EXPRESSION, id: Number(query(url).id)}),
+    '/api/taggedContent': () => reply(clone(TAGGED)),
+})
+
+// Renders the provider, connects it to a database whose first land counts `count` expressions,
+// lets every load that follows end, then forgets the requests sent so far.
+const connect = async (count = 120) => {
+    http.post.mockImplementation(route({'/api/connect': () => reply({database: 'mwi.db'})}))
+    http.get.mockImplementation(route(engine(count)))
+    const {context} = renderConfigContext()
+    context().setDb('mwi.db')
+    await flushPromises()
+    http.get.mockClear()
+    http.post.mockClear()
+    setDatabase.mockClear()
+    return context
+}
+
+// Under fake timers, at the end of a test: runs every timer still set, then counts the requests
+// they sent and the timers left. React's scheduler sets a timer at each update, which this
+// clears; a timer of the context would send a request.
+const timersLeft = async () => {
+    const sent = () => http.get.mock.calls.length + http.post.mock.calls.length
+    const before = sent()
+    jest.runAllTimers()
+    await flushPromises()
+    return {requests: sent() - before, timers: jest.getTimerCount()}
+}
+
+// Answers the POST requests of the given paths with `true`
+const acceptPosts = (...paths) => {
+    const handlers = {}
+    paths.forEach(path => { handlers[path] = () => reply(true) })
+    http.post.mockImplementation(route(handlers))
+}
+
+beforeEach(() => {
+    jest.resetAllMocks()
+    localStorage.clear()
+    // Context.js logs every load; the test output keeps only the failures
+    jest.spyOn(console, 'log').mockImplementation(() => {})
+    http.get.mockImplementation(route({}))
+    http.post.mockImplementation(route({}))
+})
+
+afterEach(() => {
+    console.log.mockRestore()
+    jest.useRealTimers()
+})
+
+// Reads and navigation
+
+test('setDb connects then loads lands and first land', async () => {
+    http.post.mockImplementation(route({'/api/connect': () => reply({database: 'mwi.db'})}))
+    http.get.mockImplementation(route(engine()))
+    const {context} = renderConfigContext()
+
+    context().setDb('/data/mwi.db')
+
+    expect(pick(context(), ['connecting', 'isConnected'])).toEqual({connecting: true, isConnected: false})
+    await flushPromises()
+    expect(http.post.mock.calls).toEqual([['/api/connect', {db: '/data/mwi.db'}]])
+    expect(gets()).toEqual([
+        '/api/lands',
+        '/api/land?id=1&minRelevance=0&maxDepth=2',
+        '/api/expressions?landId=1&minRelevance=0&maxDepth=2&offset=0&limit=50&sortColumn=e.id&sortOrder=1',
+        '/api/tags?landId=1',
+    ])
+    expect(localStorage.getItem('dbFile')).toBe('/data/mwi.db')
+    expect(setDatabase.mock.calls).toEqual([[null], ['mwi.db']])
+    expect(pick(context(), [
+        'isConnected', 'connecting', 'connectionError', 'lands', 'currentLand', 'resultCount',
+        'pageCount', 'currentPage', 'expressions', 'isLoadingExpressions', 'tags',
+    ])).toEqual({
+        isConnected: true,
+        connecting: false,
+        connectionError: false,
+        lands: LANDS,
+        currentLand: land(1, 120),
+        resultCount: 120,
+        pageCount: 3,
+        currentPage: 1,
+        expressions: EXPRESSIONS,
+        isLoadingExpressions: false,
+        tags: TREE,
+    })
+})
+
+test('setDb flags a connection error when the answer names no database', async () => {
+    http.post.mockImplementation(route({'/api/connect': () => reply({})}))
+    const {context} = renderConfigContext()
+
+    context().setDb('mwi.db')
+    await flushPromises()
+
+    expect(pick(context(), ['isConnected', 'connecting', 'connectionError'])).toEqual({
+        isConnected: false,
+        connecting: false,
+        connectionError: true,
+    })
+    expect(http.get).not.toHaveBeenCalled()
+    expect(setDatabase.mock.calls).toEqual([[null]])
+})
+
+test('setDb without path clears db file key', async () => {
+    const {context} = renderConfigContext()
+
+    for (const designation of [null, '']) {
+        localStorage.setItem('dbFile', '/data/mwi.db')
+        context().setDb(designation)
+        await flushPromises()
+
+        expect(localStorage.getItem('dbFile')).toBeNull()
+        expect(context().isConnected).toBe(false)
+    }
+    expect(http.post).not.toHaveBeenCalled()
+    expect(http.get).not.toHaveBeenCalled()
+    expect(setDatabase.mock.calls).toEqual([[null], [null]])
+})
+
+test('getLand requests count with current filters', async () => {
+    const context = await connect()
+    context().setCurrentDepth(5)
+    await flushPromises()
+    http.get.mockClear()
+    http.get.mockImplementation(route(engine(75)))
+
+    context().getLand(1)
+    await flushPromises()
+
+    // The land is the current one: neither the list nor the tags are loaded again
+    expect(gets()).toEqual(['/api/land?id=1&minRelevance=0&maxDepth=5'])
+    expect(pick(context(), ['currentLand', 'resultCount', 'pageCount', 'currentPage', 'currentDepth'])).toEqual({
+        currentLand: land(1, 75),
+        resultCount: 75,
+        pageCount: 2,
+        currentPage: 1,
+        currentDepth: 5,
+    })
+})
+
+test('getLand on land switch resets filters and loads expressions and tags', async () => {
+    jest.useFakeTimers()
+    const context = await connect()
+    context().setCurrentDepth(4)
+    context().setCurrentPage(2)
+    jest.advanceTimersByTime(400)
+    await flushPromises()
+    http.get.mockClear()
+
+    context().getLand(2)
+    await flushPromises()
+
+    expect(gets()).toEqual([
+        '/api/land?id=2&minRelevance=0&maxDepth=2',
+        '/api/expressions?landId=2&minRelevance=0&maxDepth=2&offset=0&limit=50&sortColumn=e.id&sortOrder=1',
+        '/api/tags?landId=2',
+    ])
+    expect(pick(context(), [
+        'currentLand', 'currentRelevance', 'currentDepth', 'currentPage', 'taggedContent', 'allTaggedContent',
+    ])).toEqual({
+        currentLand: land(2, 120),
+        currentRelevance: 0,
+        currentDepth: 2,
+        currentPage: 1,
+        taggedContent: [],
+        allTaggedContent: null,
+    })
+    expect(await timersLeft()).toEqual({requests: 0, timers: 0})
+})
+
+test('getExpressions sends filters paging and sort', async () => {
+    jest.useFakeTimers()
+    const context = await connect()
+    context().setCurrentDepth(1)
+    // The land reply first: it writes back the page that was current when it was requested
+    await flushPromises()
+    context().setSortColumn('e.title')
+    context().setCurrentPage(2)
+    jest.advanceTimersByTime(400)
+    await flushPromises()
+    http.get.mockClear()
+    http.get.mockImplementation(route({'/api/expressions': () => reply([{id: 8, title: 'eight'}])}))
+
+    context().getExpressions(1)
+    await flushPromises()
+
+    expect(gets()).toEqual([
+        '/api/expressions?landId=1&minRelevance=0&maxDepth=1&offset=50&limit=50&sortColumn=e.title&sortOrder=1',
+    ])
+    expect(pick(context(), ['expressions', 'isLoadingExpressions'])).toEqual({
+        expressions: [{id: 8, title: 'eight'}],
+        isLoadingExpressions: false,
+    })
+    expect(await timersLeft()).toEqual({requests: 0, timers: 0})
+})
+
+test('getDomain stores domain', async () => {
+    const domain = {id: 4, name: 'example.org', expressionCount: 3}
+    http.get.mockImplementation(route({'/api/domain': () => reply(domain)}))
+    const {context} = renderConfigContext()
+
+    context().getDomain(4)
+    await flushPromises()
+
+    expect(gets()).toEqual(['/api/domain?id=4'])
+    expect(context().currentDomain).toEqual(domain)
+    expect(typeof context().currentDomainTS).toBe('number')
+
+    context().getDomain(null)
+
+    expect(context().currentDomain).toBeNull()
+    expect(gets()).toHaveLength(1)
+})
+
+test('getExpression stores expression then loads its tagged content', async () => {
+    http.get.mockImplementation(route(engine()))
+    const {context} = renderConfigContext()
+
+    context().getExpression(7)
+    await flushPromises()
+
+    expect(gets()).toEqual(['/api/expression?id=7', '/api/taggedContent?expressionId=7'])
+    expect(pick(context(), ['currentExpression', 'taggedContent'])).toEqual({
+        currentExpression: EXPRESSION,
+        taggedContent: TAGGED,
+    })
+    expect(typeof context().currentExpressionTS).toBe('number')
+
+    context().getExpression(null)
+
+    expect(pick(context(), ['currentExpression', 'taggedContent'])).toEqual({currentExpression: null, taggedContent: []})
+    expect(gets()).toHaveLength(2)
+})
+
+test('getPrevExpression opens previous', async () => {
+    const context = await connect()
+    http.get.mockImplementation(route({...engine(), '/api/prev': () => reply(6)}))
+
+    context().getPrevExpression(7, 1)
+    await flushPromises()
+
+    expect(gets()).toEqual([
+        '/api/prev?id=7&landId=1&minRelevance=0&maxDepth=2&sortColumn=e.id&sortOrder=1',
+        '/api/expression?id=6',
+        '/api/taggedContent?expressionId=6',
+    ])
+    expect(context().currentExpression.id).toBe(6)
+
+    // At the head of the list the server answers null, which closes the expression
+    http.get.mockImplementation(route({...engine(), '/api/prev': () => reply(null)}))
+    context().getPrevExpression(6, 1)
+    await flushPromises()
+
+    expect(context().currentExpression).toBeNull()
+})
+
+test('getNextExpression opens next', async () => {
+    const context = await connect()
+    http.get.mockImplementation(route({...engine(), '/api/next': () => reply(8)}))
+
+    context().getNextExpression(7, 1)
+    await flushPromises()
+
+    expect(gets()).toEqual([
+        '/api/next?id=7&landId=1&minRelevance=0&maxDepth=2&sortColumn=e.id&sortOrder=1',
+        '/api/expression?id=8',
+        '/api/taggedContent?expressionId=8',
+    ])
+    expect(context().currentExpression.id).toBe(8)
+
+    http.get.mockImplementation(route({...engine(), '/api/next': () => reply(null)}))
+    context().getNextExpression(8, 1)
+    await flushPromises()
+
+    expect(context().currentExpression).toBeNull()
+})
+
+test('getTags stores tree', async () => {
+    http.get.mockImplementation(route(engine()))
+    const {context} = renderConfigContext()
+
+    context().getTags(1)
+    await flushPromises()
+
+    expect(gets()).toEqual(['/api/tags?landId=1'])
+    expect(context().tags).toEqual(TREE)
+
+    context().getTags(null)
+
+    expect(context().tags).toEqual([])
+    expect(gets()).toHaveLength(1)
+})
+
+test('getTaggedContent stores list', async () => {
+    http.get.mockImplementation(route(engine()))
+    const {context} = renderConfigContext()
+
+    context().getTaggedContent({expressionId: 7})
+    await flushPromises()
+
+    expect(gets()).toEqual(['/api/taggedContent?expressionId=7'])
+    expect(context().taggedContent).toEqual(TAGGED)
+
+    context().getTaggedContent(null)
+
+    expect(context().taggedContent).toEqual([])
+    expect(gets()).toHaveLength(1)
+})
+
+test('getAllTaggedContent stores list with timestamp', async () => {
+    http.get.mockImplementation(route(engine()))
+    const {context} = renderConfigContext()
+
+    context().getAllTaggedContent({landId: 1, tagId: 3})
+    await flushPromises()
+
+    expect(gets()).toEqual(['/api/taggedContent?landId=1&tagId=3'])
+    expect(context().allTaggedContent).toEqual(TAGGED)
+    expect(typeof context().allTaggedContentTS).toBe('number')
+
+    context().getAllTaggedContent(null)
+
+    expect(context().allTaggedContent).toBeNull()
+    expect(gets()).toHaveLength(1)
+})
+
+// Writes and filters
+
+test('deleteExpression sends ids and raises loading flag', async () => {
+    acceptPosts('/api/deleteExpression')
+    const {context} = renderConfigContext()
+
+    context().deleteExpression([3, 4])
+
+    expect(context().isLoadingExpressions).toBe(true)
+    await flushPromises()
+    expect(http.post.mock.calls).toEqual([['/api/deleteExpression', {id: [3, 4]}]])
+    // Only a load of the list lowers the flag; the deletion loads nothing
+    expect(context().isLoadingExpressions).toBe(true)
+    expect(http.get).not.toHaveBeenCalled()
+})
+
+test('getReadable replaces readable of current expression', async () => {
+    http.get.mockImplementation(route({...engine(), '/api/readable': () => reply('extracted text')}))
+    const {context} = renderConfigContext()
+    context().getExpression(7)
+    await flushPromises()
+    const opened = context().currentExpression
+    http.get.mockClear()
+
+    context().getReadable(7)
+    await flushPromises()
+
+    expect(gets()).toEqual(['/api/readable?id=7&includeLinks=true&includeMedia=true'])
+    // The expression object is changed in place, under a new timestamp
+    expect(context().currentExpression).toBe(opened)
+    expect(opened.readable).toBe('extracted text')
+})
+
+test('saveReadable posts id and content', async () => {
+    acceptPosts('/api/readable')
+    const {context} = renderConfigContext()
+
+    context().saveReadable(7, 'edited text')
+    await flushPromises()
+
+    expect(http.post.mock.calls).toEqual([['/api/readable', {id: 7, content: 'edited text'}]])
+    expect(http.get).not.toHaveBeenCalled()
+})
+
+test('setTags posts tree only when changed', async () => {
+    const context = await connect()
+    context().getExpression(7)
+    await flushPromises()
+    http.get.mockClear()
+    acceptPosts('/api/tags')
+
+    context().setTags(clone(TREE))
+    await flushPromises()
+
+    expect(http.post).not.toHaveBeenCalled()
+    expect(http.get).not.toHaveBeenCalled()
+
+    const renamed = clone(TREE)
+    renamed[0].children[0].name = 'renamed'
+    context().setTags(renamed)
+
+    // The tree in place first, then the tree the server answers once saved
+    expect(context().tags).toBe(renamed)
+    await flushPromises()
+    expect(http.post.mock.calls).toEqual([['/api/tags', {landId: 1, tags: renamed}]])
+    expect(gets()).toEqual(['/api/tags?landId=1', '/api/taggedContent?expressionId=7'])
+    expect(context().tags).toEqual(TREE)
+})
+
+test('setTags ignores a change of color alone (defect CLI-052)', async () => {
+    const context = await connect()
+    acceptPosts('/api/tags')
+    const recolored = clone(TREE)
+    recolored[0].color = '#ff0000'
+
+    context().setTags(recolored)
+    await flushPromises()
+
+    // The new color stays in the local tree and never reaches the server
+    expect(http.post).not.toHaveBeenCalled()
+    expect(context().tags[0].color).toBe('#ff0000')
+})
+
+test('updateTag posts then reloads tags', async () => {
+    const context = await connect()
+    acceptPosts('/api/updateTag')
+
+    context().updateTag({id: 2, name: 'renamed', color: '#00ff00', children: []})
+    await flushPromises()
+
+    expect(http.post.mock.calls).toEqual([['/api/updateTag', {id: 2, name: 'renamed', color: '#00ff00'}]])
+    expect(gets()).toEqual(['/api/tags?landId=1'])
+})
+
+test('deleteTaggedContent reloads expression or land list', async () => {
+    const context = await connect()
+    context().getExpression(7)
+    context().setTagFilter(4)
+    await flushPromises()
+    http.get.mockClear()
+    acceptPosts('/api/deleteTaggedContent')
+
+    context().deleteTaggedContent(9)
+    await flushPromises()
+
+    expect(http.post.mock.calls).toEqual([['/api/deleteTaggedContent', {id: 9}]])
+    expect(gets()).toEqual(['/api/taggedContent?expressionId=7'])
+
+    http.get.mockClear()
+    context().deleteTaggedContent(9, true)
+    await flushPromises()
+
+    // The tag filter in place is not sent
+    expect(gets()).toEqual(['/api/taggedContent?landId=1'])
+})
+
+test('tagContent posts then reloads content and expression', async () => {
+    const context = await connect()
+    context().getExpression(7)
+    await flushPromises()
+    http.get.mockClear()
+    // The server answers a creation with 201 and the id of the new row
+    http.post.mockImplementation(route({'/api/tagContent': () => reply({id: 12, message: 'Tagged content created successfully'})}))
+
+    context().tagContent(2, 7, 'some text', 4, 13)
+    await flushPromises()
+
+    expect(http.post.mock.calls).toEqual([['/api/tagContent', {tagId: 2, expressionId: 7, text: 'some text', start: 4, end: 13}]])
+    // The tagged content, then the expression, which loads its tagged content again
+    expect(gets()).toEqual([
+        '/api/taggedContent?expressionId=7',
+        '/api/expression?id=7',
+        '/api/taggedContent?expressionId=7',
+    ])
+})
+
+test('updateTagContent reloads with current tag filter', async () => {
+    const context = await connect()
+    context().getExpression(7)
+    context().setTagFilter(4)
+    await flushPromises()
+    http.get.mockClear()
+    acceptPosts('/api/updateTagContent')
+
+    context().updateTagContent(11, 2, 'new text')
+    await flushPromises()
+
+    expect(http.post.mock.calls).toEqual([['/api/updateTagContent', {contentId: 11, tagId: 2, text: 'new text'}]])
+    expect(gets()).toEqual(['/api/taggedContent?expressionId=7&tagId=4'])
+
+    http.get.mockClear()
+    context().updateTagContent(11, 2, 'new text', true)
+    await flushPromises()
+
+    expect(gets()).toEqual(['/api/taggedContent?landId=1&tagId=4'])
+})
+
+test('deleteMedia posts expression and url', async () => {
+    http.get.mockImplementation(route(engine()))
+    const {context} = renderConfigContext()
+    context().getExpression(7)
+    await flushPromises()
+    http.get.mockClear()
+    acceptPosts('/api/deleteMedia')
+
+    context().deleteMedia('https://example.org/a.png')
+    await flushPromises()
+
+    expect(http.post.mock.calls).toEqual([['/api/deleteMedia', {expressionId: 7, url: 'https://example.org/a.png'}]])
+    expect(http.get).not.toHaveBeenCalled()
+})
+
+test('setCurrentRelevance resets the page, then the land reply restores it (defect CLI-041)', async () => {
+    jest.useFakeTimers()
+    const context = await connect(200)
+    context().setCurrentPage(3)
+    jest.advanceTimersByTime(400)
+    await flushPromises()
+    http.get.mockClear()
+
+    context().setCurrentRelevance(5)
+
+    expect(context().currentPage).toBe(1)
+    await flushPromises()
+    // getLand read the page before the reset reached the state, and writes it back
+    expect(context().currentPage).toBe(3)
+    jest.advanceTimersByTime(400)
+    await flushPromises()
+    expect(gets()).toEqual([
+        '/api/land?id=1&minRelevance=5&maxDepth=2',
+        '/api/expressions?landId=1&minRelevance=5&maxDepth=2&offset=100&limit=50&sortColumn=e.id&sortOrder=1',
+    ])
+    expect(await timersLeft()).toEqual({requests: 0, timers: 0})
+})
+
+test('setCurrentDepth reloads land only (defect CLI-041)', async () => {
+    jest.useFakeTimers()
+    const context = await connect(200)
+    context().setCurrentPage(3)
+    jest.advanceTimersByTime(400)
+    await flushPromises()
+    http.get.mockClear()
+
+    context().setCurrentDepth(1)
+    await flushPromises()
+
+    // Neither the list nor the page follow the new depth
+    expect(gets()).toEqual(['/api/land?id=1&minRelevance=0&maxDepth=1'])
+    expect(pick(context(), ['currentDepth', 'currentPage'])).toEqual({currentDepth: 1, currentPage: 3})
+    expect(await timersLeft()).toEqual({requests: 0, timers: 0})
+})
+
+test('depth zero is sent as zero', async () => {
+    const context = await connect()
+
+    context().setCurrentDepth(0)
+    await flushPromises()
+
+    expect(gets()).toEqual(['/api/land?id=1&minRelevance=0&maxDepth=0'])
+})
+
+test('setCurrentPage loads expressions after 400 ms', async () => {
+    jest.useFakeTimers()
+    const context = await connect(200)
+
+    context().setCurrentPage(2)
+
+    expect(pick(context(), ['isLoadingExpressions', 'currentPage'])).toEqual({isLoadingExpressions: true, currentPage: 2})
+    jest.advanceTimersByTime(399)
+    await flushPromises()
+    expect(http.get).not.toHaveBeenCalled()
+    jest.advanceTimersByTime(1)
+    await flushPromises()
+    expect(gets()).toEqual([
+        '/api/expressions?landId=1&minRelevance=0&maxDepth=2&offset=50&limit=50&sortColumn=e.id&sortOrder=1',
+    ])
+    expect(context().isLoadingExpressions).toBe(false)
+    expect(await timersLeft()).toEqual({requests: 0, timers: 0})
+})
+
+test('setSortColumn toggles order on same column', async () => {
+    const context = await connect()
+    const sort = () => pick(context(), ['sortColumn', 'sortOrder'])
+
+    context().setSortColumn('e.title')
+    await flushPromises()
+    expect(sort()).toEqual({sortColumn: 'e.title', sortOrder: 1})
+
+    context().setSortColumn('e.title')
+    await flushPromises()
+    expect(sort()).toEqual({sortColumn: 'e.title', sortOrder: -1})
+
+    // Another column keeps the order in place
+    context().setSortColumn('e.relevance')
+    await flushPromises()
+    expect(sort()).toEqual({sortColumn: 'e.relevance', sortOrder: -1})
+    expect(gets().map(url => pick(query(url), ['sortColumn', 'sortOrder']))).toEqual([
+        {sortColumn: 'e.title', sortOrder: '1'},
+        {sortColumn: 'e.title', sortOrder: '-1'},
+        {sortColumn: 'e.relevance', sortOrder: '-1'},
+    ])
+})
