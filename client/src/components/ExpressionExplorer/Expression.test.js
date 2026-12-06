@@ -1,0 +1,257 @@
+// Fichier: client/src/components/ExpressionExplorer/Expression.test.js
+// Description: Tests de caractérisation de la fiche d'une expression, rendue sous un contexte
+// simulé : affichage, sélection et étiquetage d'un extrait, raccourcis clavier, extraction et
+// sauvegarde du texte lisible. jsdom ne fournit pas window.getSelection : les tests du mode
+// lecture le simulent, la sélection réelle reste à contrôler dans un navigateur. Un test qui
+// fige un défaut porte l'identifiant du constat.
+
+import React from 'react'
+import {fireEvent} from '@testing-library/react'
+import Expression from './Expression'
+import {renderWithContext} from '../../testUtils'
+
+const EXPRESSION = {
+    id: 7, landId: 1, domainId: 3, domainName: 'example.org', title: 'Seven', description: 'About seven',
+    url: 'https://example.org/7', readable: 'Some **bold** text', relevance: 2, depth: 1,
+    images: 'https://example.org/a.png,https://example.org/b.png',
+}
+const TAGS = [{id: 2, name: 'first', depth: 0}, {id: 3, name: 'second', depth: 1}]
+const OPENED = {
+    currentExpression: EXPRESSION,
+    currentExpressionTS: 1,
+    currentLand: {id: 1, name: 'land one', expressionCount: 120},
+    tags: TAGS,
+    taggedContent: [],
+    flatTags: jest.fn(() => TAGS),
+}
+
+const KEY = {escape: 27, left: 37, right: 39, d: 68, e: 69, r: 82, s: 83}
+const press = keyCode => fireEvent.keyDown(document, {keyCode: keyCode})
+// A button by its whole text: the underlined shortcut letter splits it in two elements
+const button = (container, text) => [...container.querySelectorAll('button')].find(b => b.textContent === text)
+const textarea = container => container.querySelector('textarea')
+const readView = container => container.querySelector('.markdown-editor-content')
+// The Save button of the tagging popup, next to its tag list
+const popupSave = container => container.querySelector('.input-group-append button')
+
+// Stands in for the browser selection in read mode: the selected text and its first rectangle
+const selectInPage = text => {
+    window.getSelection = jest.fn(() => ({
+        toString: () => text,
+        rangeCount: 1,
+        getRangeAt: () => ({getClientRects: () => [{top: 100, left: 20}]}),
+    }))
+}
+
+const render = (overrides = {}) => renderWithContext(<Expression/>, {...OPENED, ...overrides})
+const edit = (container, text) => fireEvent.change(textarea(container), {target: {value: text}})
+
+beforeEach(() => {
+    jest.spyOn(window, 'confirm').mockImplementation(() => true)
+})
+
+afterEach(() => {
+    window.confirm.mockRestore()
+    delete window.getSelection
+})
+
+test('renders title readable and media', () => {
+    const {container} = render()
+
+    expect({
+        domain: container.querySelector('h5 .App-link').textContent,
+        title: container.querySelector('h2').textContent,
+        url: container.querySelector('small a').getAttribute('href'),
+        description: container.querySelector('p.lead').textContent,
+        readable: readView(container).innerHTML,
+        badges: [...container.querySelectorAll('h5 .badge')].map(badge => badge.textContent),
+        images: [...container.querySelectorAll('.carousel img')].map(img => img.getAttribute('src')),
+        tagged: container.querySelector('.taggedContent .alert').textContent,
+    }).toEqual({
+        domain: 'example.org',
+        title: 'Seven',
+        url: 'https://example.org/7',
+        description: 'About seven',
+        readable: '<p>Some <strong>bold</strong> text</p>\n',
+        badges: ['7', '2', '1'],
+        images: ['https://example.org/a.png', 'https://example.org/b.png'],
+        tagged: 'No content tagged yet.',
+    })
+})
+
+test('edit mode selection reports textarea offsets', () => {
+    const {container, context} = render()
+    fireEvent.click(button(container, 'Edit'))
+
+    textarea(container).setSelectionRange(5, 13)
+    fireEvent.mouseUp(textarea(container))
+
+    expect(container.querySelector('.App-text-excerpt').textContent).toBe('**bold**')
+    fireEvent.click(popupSave(container))
+    expect(context().tagContent.mock.calls).toEqual([['2', 7, '**bold**', 5, 13]])
+})
+
+test('read mode selection reports first occurrence', () => {
+    const {container, context} = render({currentExpression: {...EXPRESSION, readable: 'A text and another text'}})
+    // The second "text" of the page is selected
+    selectInPage('text')
+
+    fireEvent.mouseUp(readView(container))
+    fireEvent.click(popupSave(container))
+
+    // The offsets are those of the first "text" of the source
+    expect(context().tagContent.mock.calls).toEqual([['2', 7, 'text', 2, 6]])
+})
+
+test('read mode selection reports zero offsets when text not found', () => {
+    const {container, context} = render()
+    // Across the markup: the rendered text is not in the markdown source
+    selectInPage('bold text')
+
+    fireEvent.mouseUp(readView(container))
+    fireEvent.click(popupSave(container))
+
+    expect(context().tagContent.mock.calls).toEqual([['2', 7, 'bold text', 0, 0]])
+})
+
+test('tagging popup sends selection to tagContent', () => {
+    const {container, context} = render()
+    selectInPage('bold')
+    fireEvent.mouseUp(readView(container))
+
+    const options = [...container.querySelectorAll('.alert-success option')]
+        .map(option => [option.value, option.textContent])
+    fireEvent.change(container.querySelector('.alert-success select'), {target: {value: '3'}})
+    fireEvent.click(popupSave(container))
+
+    // The tags indented by depth, the chosen id sent as the string of the list
+    expect(options).toEqual([['2', ' first'], ['3', '\u00a0 second']])
+    expect(context().tagContent.mock.calls).toEqual([['3', 7, 'bold', 7, 11]])
+    // The popup closes
+    expect(container.querySelector('.alert-success')).toBeNull()
+})
+
+test('e key toggles edit mode', () => {
+    const {container} = render()
+
+    press(KEY.e)
+    expect(textarea(container).value).toBe('Some **bold** text')
+    press(KEY.e)
+    expect(textarea(container)).toBeNull()
+    expect(readView(container)).not.toBeNull()
+})
+
+test('d key deletes outside edit mode (defect CLI-046)', () => {
+    const {container, context} = render()
+
+    // The Delete button is disabled outside edit mode; the key is not
+    expect(button(container, 'Delete').disabled).toBe(true)
+    press(KEY.d)
+
+    expect(window.confirm).toHaveBeenCalledWith('Are you sure to delete expression?')
+    expect({
+        next: context().getNextExpression.mock.calls,
+        deleted: context().deleteExpression.mock.calls,
+    }).toEqual({next: [[7, 1]], deleted: [[7]]})
+})
+
+test('delete reloads land and list without waiting (defect CLI-044)', () => {
+    const {container, context} = render({
+        // A deletion the server has not answered yet
+        deleteExpression: jest.fn(() => new Promise(() => {})),
+    })
+    fireEvent.click(button(container, 'Edit'))
+
+    fireEvent.click(button(container, 'Delete'))
+
+    expect(context().deleteExpression.mock.calls).toEqual([[7]])
+    // The land and the list load again at once, before the deletion settles
+    expect({
+        land: context().getLand.mock.calls,
+        list: context().getExpressions.mock.calls,
+    }).toEqual({land: [[1]], list: [[1]]})
+})
+
+test('r key extracts outside edit mode (defect CLI-046)', () => {
+    const {container, context} = render()
+
+    expect(button(container, 'Readabilize').disabled).toBe(true)
+    press(KEY.r)
+
+    expect(context().getReadable.mock.calls).toEqual([[7]])
+})
+
+test('s key saves outside edit mode (defect CLI-046)', () => {
+    const {container, context} = render()
+    fireEvent.click(button(container, 'Edit'))
+    edit(container, 'edited text')
+    // Back to read mode: the Save button is disabled, the key is not
+    press(KEY.e)
+    expect(button(container, 'Save').disabled).toBe(true)
+
+    press(KEY.s)
+
+    // In read mode the text is a div: its value, the text sent, is undefined
+    expect(context().saveReadable.mock.calls).toEqual([[7, undefined]])
+})
+
+test('readabilize flags change without waiting (defect CLI-045)', () => {
+    // getReadable returns nothing, as the context does: the view reads undefined as the new text
+    const {container, context} = render()
+    fireEvent.click(button(container, 'Edit'))
+
+    fireEvent.click(button(container, 'Readabilize'))
+
+    expect(context().getReadable.mock.calls).toEqual([[7]])
+    // The answer is not awaited: the text is the same, and already flagged as changed
+    expect(textarea(container).value).toBe('Some **bold** text')
+    expect(button(container, 'Save').disabled).toBe(false)
+})
+
+test('quit with confirmation in read mode posts undefined (defect CLI-045)', () => {
+    const {container, context} = render()
+    fireEvent.click(button(container, 'Edit'))
+    edit(container, 'edited text')
+    press(KEY.e)
+
+    press(KEY.escape)
+
+    expect(window.confirm).toHaveBeenCalledWith('Would you want to save your changes before quit?')
+    expect(context().saveReadable.mock.calls).toEqual([[7, undefined]])
+    expect(context().getExpression.mock.calls).toEqual([[null]])
+})
+
+test('escape and arrows offer to save then navigate', () => {
+    const {container, context} = render()
+    fireEvent.click(button(container, 'Edit'))
+    edit(container, 'edited text')
+
+    // Declined: no save, the change stays flagged
+    window.confirm.mockImplementationOnce(() => false)
+    press(KEY.left)
+    // Accepted: the text of the editor is saved
+    press(KEY.right)
+    // Nothing left to save: no question
+    press(KEY.escape)
+
+    expect(window.confirm).toHaveBeenCalledTimes(2)
+    expect({
+        saved: context().saveReadable.mock.calls,
+        prev: context().getPrevExpression.mock.calls,
+        next: context().getNextExpression.mock.calls,
+        closed: context().getExpression.mock.calls,
+    }).toEqual({saved: [[7, 'edited text']], prev: [[7, 1]], next: [[7, 1]], closed: [[null]]})
+})
+
+test('context refresh resets unsaved edit', () => {
+    const {container, updateContext} = render()
+    fireEvent.click(button(container, 'Edit'))
+    edit(container, 'edited text')
+
+    // Any new value of the context, here a list being loaded, renders the view again
+    updateContext({isLoadingExpressions: true})
+
+    expect(textarea(container).value).toBe('Some **bold** text')
+    // The edit is lost while it is still flagged as unsaved
+    expect(button(container, 'Save').disabled).toBe(false)
+})
