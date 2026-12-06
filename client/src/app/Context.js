@@ -153,8 +153,9 @@ export class ConfigContext extends Component {
     /**
      * Récupère les informations d'un "land" spécifique par son ID.
      * Met à jour l'état avec les détails du "land" courant, y compris les comptes d'expressions
-     * et les plages de pertinence/profondeur.
-     * Si le "land" change, réinitialise les filtres et recharge les expressions et tags.
+     * et les plages de pertinence/profondeur, que la réponse du serveur porte.
+     * Si le "land" change, réinitialise les filtres et la page, et recharge les expressions et
+     * tags ; sinon, la page courante reste celle de l'état.
      * @param {number} id - L'ID du "land" à charger.
      */
     getLand = id => {
@@ -178,7 +179,6 @@ export class ConfigContext extends Component {
             const switchingLand = !(this.state.currentLand && (this.state.currentLand.id === id))
             const relevance = switchingLand ? DEFAULT_RELEVANCE : this.state.currentRelevance
             const depth = switchingLand ? DEFAULT_DEPTH : this.state.currentDepth
-            const currentPage = switchingLand ? 1 : this.state.currentPage
 
             const params = {
                 id: id,
@@ -194,22 +194,22 @@ export class ConfigContext extends Component {
                     currentExpression: null,
                     resultCount: res.data.expressionCount,
                     pageCount: Math.ceil(res.data.expressionCount / this.state.resultsPerPage),
-                    currentPage: currentPage,
+                    // Bornes des curseurs, calculées par le serveur pour ce land
+                    minRelevance: res.data.minRelevance,
+                    maxRelevance: res.data.maxRelevance,
+                    minDepth: res.data.minDepth,
+                    maxDepth: res.data.maxDepth,
                 })
 
                 if (switchingLand) {
-                    const land = this.state.lands.find(land => land.id === id)
                     this.setState({
                         currentRelevance: DEFAULT_RELEVANCE,
-                        minRelevance: land.minRelevance,
-                        maxRelevance: land.maxRelevance,
                         currentDepth: DEFAULT_DEPTH,
-                        minDepth: land.minDepth,
-                        maxDepth: land.maxDepth,
+                        currentPage: 1,
                         taggedContent: [],
                         allTaggedContent: null,
                     })
-                    return Promise.all([this.getExpressions(land.id), this.getTags(land.id)])
+                    return Promise.all([this.getExpressions(id), this.getTags(id)])
                 }
             })
         }
@@ -350,11 +350,12 @@ export class ConfigContext extends Component {
 
     /**
      * Met à jour la valeur du filtre de profondeur.
-     * Recharge le "land" avec le nouveau filtre.
+     * Réinitialise la page courante à 1 et recharge le "land" avec le nouveau filtre.
      * @param {number} value - La nouvelle valeur de profondeur.
      */
     setCurrentDepth = value => {
         this.setState({currentDepth: value}, () => {
+            this.setCurrentPage(1)
             this.getLand(this.state.currentLand.id)
         })
     }

@@ -20,9 +20,12 @@ const pick = (object, keys) => Object.fromEntries(keys.map(key => [key, object[k
 const gets = () => http.get.mock.calls.map(([url]) => url)
 
 // What the server answers, with the shapes of its routes: the land list carries ids and names
-// only, /api/land the count of the expressions that pass the filters.
+// only, /api/land the count of the expressions that pass the filters and the bounds of the land.
 const LANDS = [{id: 1, name: 'first land'}, {id: 2, name: 'second land'}]
-const land = (id, expressionCount) => ({id: id, name: `land ${id}`, description: 'synthetic', expressionCount: expressionCount})
+const BOUNDS = {minRelevance: 0, maxRelevance: 9, minDepth: 0, maxDepth: 4}
+const land = (id, expressionCount) => ({
+    id: id, name: `land ${id}`, description: 'synthetic', expressionCount: expressionCount, ...BOUNDS,
+})
 const EXPRESSIONS = [{id: 7, title: 'seven', domainId: 3, domainName: 'example.org', relevance: 2, tagCount: 1}]
 const TREE = [{id: 1, name: 'parent', color: '#000000', children: [{id: 2, name: 'child', color: '#000000', children: []}]}]
 const EXPRESSION = {id: 7, landId: 1, title: 'seven', readable: 'old text', images: null}
@@ -154,8 +157,10 @@ test('setDb without path clears db file key', async () => {
 })
 
 test('getLand requests count with current filters', async () => {
+    jest.useFakeTimers()
     const context = await connect()
     context().setCurrentDepth(5)
+    jest.advanceTimersByTime(400)
     await flushPromises()
     http.get.mockClear()
     http.get.mockImplementation(route(engine(75)))
@@ -172,6 +177,51 @@ test('getLand requests count with current filters', async () => {
         currentPage: 1,
         currentDepth: 5,
     })
+    expect(await timersLeft()).toEqual({requests: 0, timers: 0})
+})
+
+test('getLand reads slider bounds from land reply', async () => {
+    const context = await connect()
+    const bounds = {minRelevance: 2, maxRelevance: 7, minDepth: 1, maxDepth: 3}
+    http.get.mockImplementation(route({...engine(), '/api/land': () => reply({...land(2, 30), ...bounds})}))
+
+    await context().getLand(2)
+
+    // The bounds of the land, and the filters back to their defaults
+    expect(pick(context(), [
+        'minRelevance', 'maxRelevance', 'minDepth', 'maxDepth', 'currentRelevance', 'currentDepth',
+    ])).toEqual({...bounds, currentRelevance: 0, currentDepth: 2})
+})
+
+test('getLand reads slider bounds again for the same land', async () => {
+    const context = await connect()
+    // The land already open, asked for again: its reply carries bounds that changed since
+    const bounds = {minRelevance: 2, maxRelevance: 7, minDepth: 1, maxDepth: 3}
+    http.get.mockImplementation(route({...engine(), '/api/land': () => reply({...land(1, 30), ...bounds})}))
+
+    await context().getLand(1)
+
+    expect(pick(context(), ['minRelevance', 'maxRelevance', 'minDepth', 'maxDepth'])).toEqual(bounds)
+})
+
+test('getLand leaves bounds unset when reply has none', async () => {
+    const context = await connect()
+    // A land that the list loaded at connection does not show, answered by a server that sends
+    // no bounds
+    http.get.mockImplementation(route({
+        ...engine(),
+        '/api/land': () => reply({id: 3, name: 'land 3', description: 'synthetic', expressionCount: 10}),
+    }))
+
+    await context().getLand(3)
+
+    expect(pick(context(), ['minRelevance', 'maxRelevance', 'minDepth', 'maxDepth', 'resultCount'])).toEqual({
+        minRelevance: undefined, maxRelevance: undefined, minDepth: undefined, maxDepth: undefined, resultCount: 10,
+    })
+    expect(gets().slice(-2)).toEqual([
+        '/api/expressions?landId=3&minRelevance=0&maxDepth=2&offset=0&limit=50&sortColumn=e.id&sortOrder=1',
+        '/api/tags?landId=3',
+    ])
 })
 
 test('getLand on land switch resets filters and loads expressions and tags', async () => {
@@ -208,7 +258,7 @@ test('getExpressions sends filters paging and sort', async () => {
     jest.useFakeTimers()
     const context = await connect()
     context().setCurrentDepth(1)
-    // The land reply first: it writes back the page that was current when it was requested
+    // The land reply first, before the sort and the page change
     await flushPromises()
     context().setSortColumn('e.title')
     context().setCurrentPage(2)
@@ -532,7 +582,7 @@ test('deleteMedia posts expression and url', async () => {
     expect(http.get).not.toHaveBeenCalled()
 })
 
-test('setCurrentRelevance resets the page, then the land reply restores it (defect CLI-041)', async () => {
+test('setCurrentRelevance keeps page one after land reply', async () => {
     jest.useFakeTimers()
     const context = await connect(200)
     context().setCurrentPage(3)
@@ -544,18 +594,18 @@ test('setCurrentRelevance resets the page, then the land reply restores it (defe
 
     expect(context().currentPage).toBe(1)
     await flushPromises()
-    // getLand read the page before the reset reached the state, and writes it back
-    expect(context().currentPage).toBe(3)
+    // The land reply leaves the page alone
+    expect(context().currentPage).toBe(1)
     jest.advanceTimersByTime(400)
     await flushPromises()
     expect(gets()).toEqual([
         '/api/land?id=1&minRelevance=5&maxDepth=2',
-        '/api/expressions?landId=1&minRelevance=5&maxDepth=2&offset=100&limit=50&sortColumn=e.id&sortOrder=1',
+        '/api/expressions?landId=1&minRelevance=5&maxDepth=2&offset=0&limit=50&sortColumn=e.id&sortOrder=1',
     ])
     expect(await timersLeft()).toEqual({requests: 0, timers: 0})
 })
 
-test('setCurrentDepth reloads land only (defect CLI-041)', async () => {
+test('setCurrentDepth resets page and reloads expressions', async () => {
     jest.useFakeTimers()
     const context = await connect(200)
     context().setCurrentPage(3)
@@ -565,20 +615,31 @@ test('setCurrentDepth reloads land only (defect CLI-041)', async () => {
 
     context().setCurrentDepth(1)
     await flushPromises()
+    jest.advanceTimersByTime(400)
+    await flushPromises()
 
-    // Neither the list nor the page follow the new depth
-    expect(gets()).toEqual(['/api/land?id=1&minRelevance=0&maxDepth=1'])
-    expect(pick(context(), ['currentDepth', 'currentPage'])).toEqual({currentDepth: 1, currentPage: 3})
+    // The count, then the first page of the list, both under the new depth
+    expect(gets()).toEqual([
+        '/api/land?id=1&minRelevance=0&maxDepth=1',
+        '/api/expressions?landId=1&minRelevance=0&maxDepth=1&offset=0&limit=50&sortColumn=e.id&sortOrder=1',
+    ])
+    expect(pick(context(), ['currentDepth', 'currentPage'])).toEqual({currentDepth: 1, currentPage: 1})
     expect(await timersLeft()).toEqual({requests: 0, timers: 0})
 })
 
 test('depth zero is sent as zero', async () => {
+    jest.useFakeTimers()
     const context = await connect()
 
     context().setCurrentDepth(0)
+    jest.advanceTimersByTime(400)
     await flushPromises()
 
-    expect(gets()).toEqual(['/api/land?id=1&minRelevance=0&maxDepth=0'])
+    expect(gets()).toEqual([
+        '/api/land?id=1&minRelevance=0&maxDepth=0',
+        '/api/expressions?landId=1&minRelevance=0&maxDepth=0&offset=0&limit=50&sortColumn=e.id&sortOrder=1',
+    ])
+    expect(await timersLeft()).toEqual({requests: 0, timers: 0})
 })
 
 test('setCurrentPage loads expressions after 400 ms', async () => {

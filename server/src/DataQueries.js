@@ -37,6 +37,45 @@ const validateSortColumn = (column) => {
     return allowedColumns.includes(column) ? column : 'e.id'; // Colonne par défaut sécurisée
 }
 
+// Paramètres numériques des lectures : la valeur prise quand le paramètre est absent, et la forme
+// qu'il doit avoir quand il est présent. Les replis « || défaut » lisaient 0 comme le défaut, et
+// parseInt lisait « 1abc » comme 1 : une valeur hors de sa règle reçoit désormais une erreur 400.
+const READ_PARAMETERS = {
+    minRelevance: { fallback: 0, pattern: /^-?\d+(\.\d+)?$/, integer: false, min: -Infinity, rule: 'a number' },
+    maxDepth: { fallback: 3, pattern: /^\d+$/, integer: true, min: 0, rule: 'an integer of 0 or more' },
+    offset: { fallback: 0, pattern: /^\d+$/, integer: true, min: 0, rule: 'an integer of 0 or more' },
+    limit: { fallback: 50, pattern: /^\d+$/, integer: true, min: 1, rule: 'an integer of 1 or more' },
+}
+
+/**
+ * Lit les paramètres numériques nommés d'une lecture, selon READ_PARAMETERS. Un paramètre absent
+ * prend sa valeur par défaut ; un paramètre présent hors de sa règle (texte, nombre décimal pour
+ * un entier, valeur sous le minimum, paramètre répété) reçoit une erreur 400 qui le nomme.
+ * @param {object} req - L'objet requête Express.
+ * @param {object} res - L'objet réponse Express, qui reçoit l'erreur 400.
+ * @param {string[]} names - Les paramètres à lire.
+ * @returns {object|null} Les valeurs par nom, ou null quand l'erreur a été envoyée.
+ */
+const readParameters = (req, res, names) => {
+    const values = {}
+    for (const name of names) {
+        const { fallback, pattern, integer, min, rule } = READ_PARAMETERS[name]
+        const text = req.query[name]
+        if (text === undefined) {
+            values[name] = fallback
+            continue
+        }
+        const value = typeof text === 'string' && pattern.test(text) ? Number(text) : NaN
+        const valid = integer ? Number.isSafeInteger(value) : Number.isFinite(value)
+        if (!valid || value < min) {
+            res.status(400).json({ error: `Invalid parameter: ${name} must be ${rule}` })
+            return null
+        }
+        values[name] = value
+    }
+    return values
+}
+
 /**
  * Récupère l'ID de l'expression précédente ou suivante dans un "land" donné,
  * en fonction des critères de tri et de filtrage actuels.
@@ -53,19 +92,21 @@ const getSiblingExpression = (offset, req, res) => {
         return;
     }
 
-    const params = [
-        parseInt(req.query.landId),
-        parseFloat(req.query.minRelevance) || 0,
-        parseInt(req.query.maxDepth) || 3,
-        parseInt(req.query.id)
-    ]
+    const landId = parseInt(req.query.landId)
+    const id = parseInt(req.query.id)
 
-    // Validation des paramètres
-    if (params.some(p => isNaN(p))) {
+    // Validation des identifiants
+    if (isNaN(landId) || isNaN(id)) {
         console.error("Invalid parameters for getSiblingExpression:", req.query);
-        res.status(400).json({ error: "Invalid parameters - all values must be numeric" });
+        res.status(400).json({ error: "Invalid parameters - id and landId must be numeric" });
         return;
     }
+
+    const filters = readParameters(req, res, ['minRelevance', 'maxDepth'])
+    if (!filters) {
+        return;
+    }
+    const params = [landId, filters.minRelevance, filters.maxDepth, id]
 
     const column = validateSortColumn(req.query.sortColumn || 'e.id');
     const order = parseInt(req.query.sortOrder) === 1 ? 'ASC' : 'DESC';
@@ -196,7 +237,9 @@ const DataQueries = {
     /**
      * API Route: /api/land
      * Récupère les détails d'un "land" spécifique, y compris le nombre d'expressions
-     * correspondant aux filtres de pertinence et de profondeur.
+     * correspondant aux filtres de pertinence et de profondeur, et les bornes de pertinence et de
+     * profondeur de ses expressions de statut 200, calculées sans ces filtres (null sans
+     * expression).
      * @param {object} req - L'objet requête Express. `req.query` doit contenir `id` (du land),
      *                       et optionnellement `minRelevance` et `maxDepth`.
      * @param {object} res - L'objet réponse Express. Retourne un objet land détaillé ou `false` en cas d'erreur.
@@ -210,16 +253,19 @@ const DataQueries = {
         }
 
         const landId = parseInt(req.query.id);
-        const minRelevance = parseFloat(req.query.minRelevance) || 0;
-        const maxDepth = parseInt(req.query.maxDepth) || 3;
 
-        if (isNaN(landId) || isNaN(minRelevance) || isNaN(maxDepth)) {
+        if (isNaN(landId)) {
             console.error("Invalid parameters for getLand:", req.query);
-            res.status(400).json({ error: "Invalid parameters - id, minRelevance, maxDepth must be numeric" });
+            res.status(400).json({ error: "Invalid parameter: id must be a number" });
             return;
         }
-        
-        const params = [landId, minRelevance, maxDepth, landId];
+
+        const filters = readParameters(req, res, ['minRelevance', 'maxDepth'])
+        if (!filters) {
+            return;
+        }
+
+        const params = [landId, filters.minRelevance, filters.maxDepth, landId, landId];
 
 
         const sql = `SELECT l.id,
@@ -231,8 +277,20 @@ const DataQueries = {
                                AND http_status = 200
                                AND relevance >= ?
                                AND depth <= ?
-                            ) AS expressionCount
-                     FROM land AS l
+                            ) AS expressionCount,
+                            bounds.minRelevance,
+                            bounds.maxRelevance,
+                            bounds.minDepth,
+                            bounds.maxDepth
+                     FROM land AS l,
+                          (SELECT MIN(relevance) AS minRelevance,
+                                  MAX(relevance) AS maxRelevance,
+                                  MIN(depth)     AS minDepth,
+                                  MAX(depth)     AS maxDepth
+                           FROM expression
+                           WHERE land_id = ?
+                             AND http_status = 200
+                          ) AS bounds
                      WHERE l.id = ?`
 
         db.get(sql, params, (err, row) => {
@@ -261,19 +319,19 @@ const DataQueries = {
             return;
         }
 
-        const params = [
-            parseInt(req.query.landId),
-            parseFloat(req.query.minRelevance) || 0,
-            parseInt(req.query.maxDepth) || 3,
-            parseInt(req.query.offset) || 0,
-            parseInt(req.query.limit) || 50,
-        ]
+        const landId = parseInt(req.query.landId)
 
-        if (params.some(p => isNaN(p))) {
+        if (isNaN(landId)) {
             console.error("Invalid parameters for getExpressions:", req.query);
             res.status(400).json({ error: "Invalid parameters for getExpressions" });
             return;
         }
+
+        const filters = readParameters(req, res, ['minRelevance', 'maxDepth', 'offset', 'limit'])
+        if (!filters) {
+            return;
+        }
+        const params = [landId, filters.minRelevance, filters.maxDepth, filters.offset, filters.limit]
 
         const column = validateSortColumn(req.query.sortColumn || 'e.id');
         const order = parseInt(req.query.sortOrder) === 1 ? 'ASC' : 'DESC';

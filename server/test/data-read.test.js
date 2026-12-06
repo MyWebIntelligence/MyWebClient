@@ -32,7 +32,14 @@ const ids = async (route) => {
     return body.map(row => row.id)
 }
 
-const alpha = (expressionCount) => ok({ id: 1, name: "alpha", description: "First test land", expressionCount })
+// Bounds of relevance and depth of each land, over its expressions of status 200 whatever the
+// filters: expressions 1, 2, 3 and 5 for land 1, expression 6 for land 2.
+const bounds = {
+    1: { minRelevance: 1, maxRelevance: 5, minDepth: 0, maxDepth: 4 },
+    2: { minRelevance: 4, maxRelevance: 4, minDepth: 0, maxDepth: 0 }
+}
+
+const alpha = (expressionCount) => ok({ id: 1, name: "alpha", description: "First test land", expressionCount, ...bounds[1] })
 
 // Rows of the expression list for the three expressions of land 1 that pass the default filters.
 const listed = {
@@ -82,8 +89,27 @@ test("GET /api/land counts the expressions that pass the relevance and depth fil
     assert.deepEqual(await get("/api/land?id=1&maxDepth=4"), alpha(4))
     assert.deepEqual(
         await get("/api/land?id=2"),
-        ok({ id: 2, name: "beta", description: "Second test land", expressionCount: 1 })
+        ok({ id: 2, name: "beta", description: "Second test land", expressionCount: 1, ...bounds[2] })
     )
+})
+
+test("GET /api/land returns relevance and depth bounds", async (t) => {
+    // The filters narrow the count, not the bounds.
+    assert.deepEqual(await get("/api/land?id=1&minRelevance=4&maxDepth=0"), alpha(0))
+    const db = await openDb(engineDb)
+    t.after(async () => {
+        await db.run("DELETE FROM land WHERE id = 3")
+        await db.close()
+    })
+    // A land without any expression has no bounds.
+    await db.run(
+        "INSERT INTO land (id, name, description, lang, fullhtml, created_at)"
+            + " VALUES (3, 'gamma', 'Third test land', 'en', 0, '2026-01-07 09:00:00')"
+    )
+    assert.deepEqual(await get("/api/land?id=3"), ok({
+        id: 3, name: "gamma", description: "Third test land", expressionCount: 0,
+        minRelevance: null, maxRelevance: null, minDepth: null, maxDepth: null
+    }))
 })
 
 test("GET /api/land answers false for an unknown id", async () => {
@@ -94,10 +120,24 @@ test("GET /api/land answers 400 without id", async () => {
     assert.deepEqual(await get("/api/land"), badRequest("Missing required parameter: id"))
 })
 
-test("GET /api/land treats maxDepth 0 as 3 (defect CLI-041)", async () => {
+test("GET /api/land keeps maxDepth 0", async () => {
     // Expression 1 alone is at depth 0, and two expressions are at depth 1 or less.
     assert.deepEqual(await get("/api/land?id=1&maxDepth=1"), alpha(2))
-    assert.deepEqual(await get("/api/land?id=1&maxDepth=0"), alpha(3))
+    assert.deepEqual(await get("/api/land?id=1&maxDepth=0"), alpha(1))
+})
+
+test("GET /api/land answers 400 on a non numeric maxDepth", async () => {
+    const depth = badRequest("Invalid parameter: maxDepth must be an integer of 0 or more")
+    for (const value of ["abc", "", "1abc", "1.5", "-1", "0x2"]) {
+        assert.deepEqual(await get(`/api/land?id=1&maxDepth=${value}`), depth, value)
+    }
+    // The same rule for the relevance, a number
+    const relevance = badRequest("Invalid parameter: minRelevance must be a number")
+    for (const value of ["abc", "", "2a", "1e2"]) {
+        assert.deepEqual(await get(`/api/land?id=1&minRelevance=${value}`), relevance, value)
+    }
+    assert.deepEqual(await get("/api/land?id=1&minRelevance=2.5&maxDepth=3"), alpha(2))
+    assert.deepEqual(await get("/api/land?id=1&minRelevance=-1"), alpha(3))
 })
 
 test("GET /api/expressions pages through the list with offset and limit", async () => {
@@ -106,6 +146,39 @@ test("GET /api/expressions pages through the list with offset and limit", async 
     assert.deepEqual(await get("/api/expressions?landId=1&sortOrder=1&limit=2"), ok([listed[1], listed[2]]))
     assert.deepEqual(await get("/api/expressions?landId=1&sortOrder=1&offset=2&limit=2"), ok([listed[3]]))
     assert.deepEqual(await get("/api/expressions?landId=1&sortOrder=1&offset=3&limit=2"), ok([]))
+})
+
+test("GET /api/expressions keeps maxDepth 0", async () => {
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortOrder=1&maxDepth=0"), [1])
+})
+
+test("GET /api/expressions answers 400 on a numeric parameter out of its rule, naming it", async () => {
+    const rules = {
+        minRelevance: ["a number", ["abc", "", "1e2"]],
+        maxDepth: ["an integer of 0 or more", ["abc", "1.5", "-1"]],
+        offset: ["an integer of 0 or more", ["abc", "1.5", "-1"]],
+        // The last one is beyond the integers that a number holds exactly
+        limit: ["an integer of 1 or more", ["0", "abc", "1.5", "-1", "99999999999999999999"]]
+    }
+    for (const [name, [rule, values]] of Object.entries(rules)) {
+        for (const value of values) {
+            assert.deepEqual(
+                await get(`/api/expressions?landId=1&${name}=${value}`),
+                badRequest(`Invalid parameter: ${name} must be ${rule}`),
+                `${name}=${value}`
+            )
+        }
+    }
+    // A repeated parameter, or one in the form of a list, is not a number either
+    for (const query of ["limit=1&limit=2", "limit[]=1"]) {
+        assert.deepEqual(
+            await get(`/api/expressions?landId=1&${query}`),
+            badRequest("Invalid parameter: limit must be an integer of 1 or more"),
+            query
+        )
+    }
+    // Within the rules: a decimal relevance, the first expression alone
+    assert.deepEqual(await ids("/api/expressions?landId=1&sortOrder=1&minRelevance=2.5&offset=0&limit=1"), [1])
 })
 
 test("GET /api/expressions sorts on each column of the whitelist", async () => {
@@ -228,6 +301,27 @@ test("GET /api/prev and /api/next break ties by descending id in a descending so
     // Descending order of the domain name: 3 and 1 on site-b, then 2 on site-a.
     assert.deepEqual(await get("/api/next?landId=1&id=3&sortColumn=d.name&sortOrder=0"), ok(1))
     assert.deepEqual(await get("/api/prev?landId=1&id=2&sortColumn=d.name&sortOrder=0"), ok(1))
+})
+
+test("GET /api/next keeps maxDepth 0", async () => {
+    // Expression 1 alone is at depth 0: it has no neighbour.
+    assert.deepEqual(await get("/api/next?landId=1&id=1&sortOrder=1&maxDepth=0"), ok(null))
+    assert.deepEqual(await get("/api/prev?landId=1&id=1&sortOrder=1&maxDepth=0"), ok(null))
+})
+
+test("GET /api/prev and /api/next answer 400 on a numeric filter out of its rule", async () => {
+    for (const route of ["/api/prev", "/api/next"]) {
+        assert.deepEqual(
+            await get(`${route}?landId=1&id=2&maxDepth=abc`),
+            badRequest("Invalid parameter: maxDepth must be an integer of 0 or more"),
+            route
+        )
+        assert.deepEqual(
+            await get(`${route}?landId=1&id=2&minRelevance=abc`),
+            badRequest("Invalid parameter: minRelevance must be a number"),
+            route
+        )
+    }
 })
 
 test("GET /api/next answers 400 without landId", async () => {
