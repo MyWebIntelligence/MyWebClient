@@ -86,9 +86,8 @@ export class ConfigContext extends Component {
     setDb = dbPath => {
         const request = ++this.connectRequest
         const latest = () => request === this.connectRequest
-        let state = this.initialState
-        state.connecting = true
-        this.setState(state)
+        // L'état initial, copié et non modifié : la déconnexion le reprend tel quel
+        this.setState({...this.initialState, connecting: true})
         setDatabase(null)
 
         if (dbPath) {
@@ -118,7 +117,10 @@ export class ConfigContext extends Component {
                             taggedContent: [],
                             allTaggedContent: null,
                         })
-                        return this.getLand(res.data[0].id)
+                        // Une base sans land n'a rien d'autre à charger
+                        if (res.data.length > 0) {
+                            return this.getLand(res.data[0].id)
+                        }
                     })
                 } else {
                     this.setState({
@@ -188,12 +190,14 @@ export class ConfigContext extends Component {
 
             return http.get(`/api/land?${qs.stringify(params)}`).then(res => {
                 console.log(`Loaded land #${id}`)
+                // Le serveur répond false pour un land que la base n'a plus : aucun land, aucune page
+                const count = res.data ? res.data.expressionCount : 0
                 this.setState({
                     currentDomain: null,
-                    currentLand: res.data,
+                    currentLand: res.data || null,
                     currentExpression: null,
-                    resultCount: res.data.expressionCount,
-                    pageCount: Math.ceil(res.data.expressionCount / this.state.resultsPerPage),
+                    resultCount: count,
+                    pageCount: Math.ceil(count / this.state.resultsPerPage),
                     // Bornes des curseurs, calculées par le serveur pour ce land
                     minRelevance: res.data.minRelevance,
                     maxRelevance: res.data.maxRelevance,

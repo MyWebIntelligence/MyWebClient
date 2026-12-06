@@ -156,6 +156,54 @@ test('setDb without path clears db file key', async () => {
     expect(setDatabase.mock.calls).toEqual([[null], [null]])
 })
 
+test('setDb does not mutate initial state', async () => {
+    const {context} = renderConfigContext()
+
+    // A connection the server has not answered yet, then a disconnection
+    context().setDb('mwi.db')
+    expect(context().connecting).toBe(true)
+    await context().setDb(null)
+
+    // Back to the state before any connection
+    expect(pick(context(), ['connecting', 'isConnected', 'connectionError'])).toEqual({
+        connecting: false,
+        isConnected: false,
+        connectionError: false,
+    })
+})
+
+test('setDb handles database without land', async () => {
+    http.post.mockImplementation(route({'/api/connect': () => reply({database: 'empty.db'})}))
+    http.get.mockImplementation(route({...engine(), '/api/lands': () => reply([])}))
+    const {context} = renderConfigContext()
+
+    await context().setDb('empty.db')
+
+    // Connected, with nothing to show: no land is asked for
+    expect(gets()).toEqual(['/api/lands'])
+    expect(pick(context(), ['isConnected', 'connecting', 'connectionError', 'lands', 'currentLand'])).toEqual({
+        isConnected: true,
+        connecting: false,
+        connectionError: false,
+        lands: [],
+        currentLand: null,
+    })
+})
+
+test('getLand handles missing land', async () => {
+    const context = await connect()
+    // The server answers false for a land that the database no longer has
+    http.get.mockImplementation(route({...engine(), '/api/land': () => reply(false)}))
+
+    await context().getLand(2)
+
+    expect(pick(context(), ['currentLand', 'resultCount', 'pageCount'])).toEqual({
+        currentLand: null,
+        resultCount: 0,
+        pageCount: 0,
+    })
+})
+
 test('getLand requests count with current filters', async () => {
     jest.useFakeTimers()
     const context = await connect()

@@ -96,9 +96,10 @@ function App() {
         return <div className="container text-center" style={{ marginTop: 100 }}><h2>Chargement...</h2></div>;
     }
 
-    // Fonction de déconnexion
+    // Fonction de déconnexion : ni le jeton ni le chemin de la base ne restent pour la session suivante
     const handleLogout = () => {
         localStorage.removeItem("auth_token");
+        localStorage.removeItem("dbFile");
         setUser(null);
     };
 

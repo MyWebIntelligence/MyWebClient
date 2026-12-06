@@ -100,7 +100,7 @@ test('renders main app for authenticated user', async () => {
     expect(await settle()).toEqual({requests: 0, timers: 0})
 })
 
-test('logout keeps db file key (defect CLI-047)', async () => {
+test('logout removes token and db file key', async () => {
     localStorage.setItem('auth_token', 'synthetic-test-token')
     localStorage.setItem('dbFile', '/data/mwi.db')
     answerMe(USER)
@@ -112,8 +112,8 @@ test('logout keeps db file key (defect CLI-047)', async () => {
 
     expect(window.location.pathname).toBe('/login')
     expect(getByText('Se connecter')).toBeInTheDocument()
-    expect(localStorage.getItem('auth_token')).toBeNull()
-    // The path of the database stays for the next session, which connects to it again
-    expect(localStorage.getItem('dbFile')).toBe('/data/mwi.db')
+    // Neither the session nor the path of the database stay for the next session
+    expect({token: localStorage.getItem('auth_token'), dbFile: localStorage.getItem('dbFile')})
+        .toEqual({token: null, dbFile: null})
     expect(await settle()).toEqual({requests: 0, timers: 0})
 })
