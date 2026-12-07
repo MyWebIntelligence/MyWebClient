@@ -91,16 +91,22 @@ const readCompose = (file) => {
 const composeFiles = ["docker-compose.yml", "docker-compose.prod.yml"]
 const service = (file) => readCompose(file).services.mywebclient
 
-test("Dockerfile.prod has two stages, a frozen lockfile install, a non-root user and a health check", () => {
+test("Dockerfile.prod has two stages, frozen lockfile installs, the server packages for production after the build, a non-root user and a health check", () => {
     const all = stages(instructions("Dockerfile.prod"))
     assert.equal(all.length, 2)
     const [build, runtime] = all
-    // The interface and the server are installed from their lockfiles, never re-resolved.
-    const installs = only(build, "RUN").filter(({ args }) => /\byarn\b.*\binstall\b/.test(args))
-    assert.deepEqual(installs.map(({ args }) => args), [
+    // The interface and the server are installed from their lockfiles, never re-resolved; the
+    // server packages without the development dependencies.
+    const runs = only(build, "RUN").map(({ args }) => args)
+    const installs = runs.filter(args => /\byarn\b.*\binstall\b/.test(args))
+    assert.deepEqual(installs, [
         "yarn --cwd client install --frozen-lockfile",
-        "yarn install --frozen-lockfile"
+        "yarn install --frozen-lockfile --production"
     ])
+    // The postinstall of package.json runs yarn install in client again: once the interface is
+    // built, whatever that install leaves out no longer matters to the build.
+    const builds = runs.filter(args => /\byarn\b.*\bbuild\b/.test(args))
+    assert.ok(runs.indexOf(installs[1]) > runs.indexOf(builds[0]), "the server packages are installed before the interface is built")
     // A user of its own, whose uid is a build argument, owns /state, where admin.db lives.
     assert.deepEqual(only(runtime, "ARG").map(({ args }) => args), ["APP_UID=10001"])
     assert.ok(only(runtime, "RUN").some(({ args }) => /adduser .*-u "\$APP_UID" mwi\b/.test(args) && /chown mwi \/state\b/.test(args)), "no user created with APP_UID and owning /state")
@@ -111,7 +117,7 @@ test("Dockerfile.prod has two stages, a frozen lockfile install, a non-root user
     assert.match(health[0].args, new RegExp(`CMD wget -q --spider "http://127\\.0\\.0\\.1:\\$\\{PORT:-${defaultPort}\\}/" \\|\\| exit 1$`))
 })
 
-test("Dockerfile.prod starts the server with node, not through yarn or nodemon", () => {
+test("Dockerfile.prod starts the server with node, and the production install leaves nodemon and concurrently out", () => {
     const runtime = runtimeStage()
     assert.deepEqual(only(runtime, "ENTRYPOINT"), [])
     const commands = only(runtime, "CMD")
@@ -119,9 +125,16 @@ test("Dockerfile.prod starts the server with node, not through yarn or nodemon",
     // Exec form: no shell of Docker in between. The shell of the command runs the creation of the
     // first account, then gives its process to node, which receives the signals of docker stop.
     assert.deepEqual(JSON.parse(commands[0].args), ["sh", "-c", "node server/src/initAdmin.js && exec node server/src/start.js"])
-    // nodemon, which only yarn server runs, leaves the packages that the runtime stage copies.
+    // nodemon and concurrently, which only yarn server and yarn standalone run, are development
+    // dependencies: the production install never puts them in the packages that the runtime stage
+    // copies, and no line has to remove them.
+    const pkg = JSON.parse(read("package.json"))
+    for (const name of ["nodemon", "concurrently"]) {
+        assert.equal(Object.hasOwn(pkg.dependencies, name), false, `${name} is a runtime dependency`)
+        assert.equal(Object.hasOwn(pkg.devDependencies, name), true, `${name} is not a development dependency`)
+    }
     const build = stages(instructions("Dockerfile.prod"))[0]
-    assert.ok(only(build, "RUN").some(({ args }) => args === "rm -r node_modules/nodemon node_modules/.bin/nodemon"), "nodemon is copied into the runtime stage")
+    assert.deepEqual(only(build, "RUN").filter(({ args }) => /nodemon|concurrently/.test(args)), [])
 })
 
 test("the runtime stage of Dockerfile.prod holds the server, its packages and the built interface only", () => {
