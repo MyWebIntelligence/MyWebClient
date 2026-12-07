@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "postinstall": "cd client && yarn install",
-    "client": "cd client && NODE_OPTIONS=--openssl-legacy-provider yarn start",
+    "client": "cd client && yarn start",
     "start": "node server/src/start.js",
     "server": "node server/src/initAdmin.js && nodemon server/src/start.js",
     "accounts": "node server/src/accounts.js",

@@ -3,9 +3,10 @@
 // produces, never the template client/index.html, whose script points at the sources, nor
 // client/public, which only holds the files the build copies. The application is imported with
 // NODE_ENV=production. The test creates nothing in the repository: without client/build, the pages
-// of the interface answer 404. The pages carry the policy of every answer. The terminal error
-// handler answers in JSON without a stack in production too. Outside production the server sends
-// no page, as routing.test.js checks.
+// of the interface answer 404. The pages carry the policy of every answer, and the built page no
+// inline script, which that policy would block. The terminal error handler answers in JSON
+// without a stack in production too. Outside production the server sends no page, as
+// routing.test.js checks.
 
 import test, { before, after } from "node:test"
 import assert from "node:assert/strict"
@@ -33,10 +34,12 @@ const assertBuiltIndex = async (route) => {
     const text = await response.text()
     // Neither the old template nor the one that the development server of Vite transforms
     assert.doesNotMatch(text, /%PUBLIC_URL%|\/src\/index\.jsx/, route)
-    // Scripts from self only: the built page holds no inline script
+    // Scripts from self only
     assert.match(response.headers.get("content-security-policy") ?? "", /(^|;)\s*script-src 'self'\s*(;|$)/, route)
     if (fs.existsSync(builtIndex)) {
         assert.deepEqual({ status: response.status, text }, { status: 200, text: fs.readFileSync(builtIndex, "utf8") }, route)
+        // No inline script, which the policy would block: each script element loads a file
+        assert.doesNotMatch(text, /<script(?![^>]*\ssrc=)[^>]*>/i, route)
     } else {
         assert.deepEqual({ status: response.status, body: JSON.parse(text) }, { status: 404, body: { error: "Interface non construite" } }, route)
     }

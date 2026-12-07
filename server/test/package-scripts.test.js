@@ -15,9 +15,10 @@ const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf
 test("the start script runs plain node on the entry point", () => {
     assert.equal(pkg.scripts.start, "node server/src/start.js")
     // yarn server creates the first account, then restarts the entry point on each change: no
-    // loader of the .env file, which start.js imports, and no OpenSSL option, which only the build
-    // of the interface needs.
+    // loader of the .env file, which start.js imports, and no OpenSSL option, which nothing needs.
     assert.equal(pkg.scripts.server, "node server/src/initAdmin.js && nodemon server/src/start.js")
+    // yarn client starts the development server of the interface, without that option either
+    assert.equal(pkg.scripts.client, "cd client && yarn start")
 })
 
 test("the accounts script runs the accounts command with plain node", () => {

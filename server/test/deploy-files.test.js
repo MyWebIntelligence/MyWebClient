@@ -149,11 +149,15 @@ test("the runtime stage of Dockerfile.prod holds the server, its packages and th
     assert.deepEqual(envOf(runtime), { NODE_ENV: "production", HOST: "0.0.0.0", ADMIN_DB_PATH: "/state/admin.db" })
 })
 
-test("Dockerfile.prod builds the interface without the inline script that the policy blocks", () => {
+test("Dockerfile.prod builds the interface with yarn --cwd client build, without the legacy OpenSSL option", () => {
     const build = stages(instructions("Dockerfile.prod"))[0]
     const builds = only(build, "RUN").filter(({ args }) => /\byarn\b.*\bbuild\b/.test(args))
-    // The OpenSSL option of webpack 4 under Node.js 17 and later, and no inline runtime chunk.
-    assert.deepEqual(builds.map(({ args }) => args), ["NODE_OPTIONS=--openssl-legacy-provider INLINE_RUNTIME_CHUNK=false yarn --cwd client build"])
+    // Vite builds without that option under the versions of Node.js its engines field admits
+    // (^20.19.0 || >=22.12.0), and its page loads its script from a file: no variable against an
+    // inline script either.
+    assert.deepEqual(builds.map(({ args }) => args), ["yarn --cwd client build"])
+    // Nor anywhere else in the file, by ENV or ARG
+    assert.doesNotMatch(read("Dockerfile.prod"), /openssl-legacy-provider/)
 })
 
 test("Dockerfile installs both lockfiles frozen", () => {

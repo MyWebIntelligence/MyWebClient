@@ -13,10 +13,7 @@ COPY client/public client/public
 COPY client/src client/src
 COPY server/src server/src
 
-# L'option OpenSSL et INLINE_RUNTIME_CHUNK sont des restes du build par webpack 4, sans effet sur
-# celui de Vite, qui ne met aucun script d'amorçage en ligne dans index.html (la politique de
-# contenu du serveur le bloquerait).
-RUN NODE_OPTIONS=--openssl-legacy-provider INLINE_RUNTIME_CHUNK=false yarn --cwd client build
+RUN yarn --cwd client build
 # Les dépendances du serveur, sans celles du développement (nodemon, concurrently). Après le
 # build : le postinstall de package.json (cd client && yarn install) ne peut plus rien ôter à
 # l'interface déjà construite.
