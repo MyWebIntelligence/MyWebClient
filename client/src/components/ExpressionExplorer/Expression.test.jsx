@@ -25,6 +25,8 @@ const OPENED = {
     taggedContent: [],
     flatTags: vi.fn(() => TAGS),
 }
+// What the server counts before deleting expression 7, answered at once
+const counted = () => vi.fn(() => Promise.resolve({deleted: 1, taggedContentDeleted: 2}))
 
 const KEY = {escape: 27, left: 37, right: 39, d: 68, e: 69, r: 82, s: 83}
 const press = keyCode => fireEvent.keyDown(document, {keyCode: keyCode})
@@ -156,28 +158,110 @@ test('e key toggles edit mode', () => {
 })
 
 test('d key requires edit mode', async () => {
-    const {container, context} = render()
+    const {container, context} = render({countExpressionDeletion: counted()})
 
-    // Outside edit mode the key does nothing, as the Delete button is disabled
+    // Outside edit mode the key does nothing, as the Delete button is disabled: not even the count
+    // that comes before the confirmation
     expect(button(container, 'Delete').disabled).toBe(true)
     press(KEY.d)
+    await flushPromises()
+    expect(context().countExpressionDeletion).not.toHaveBeenCalled()
     expect(window.confirm).not.toHaveBeenCalled()
     expect(context().deleteExpression).not.toHaveBeenCalled()
 
     fireEvent.click(button(container, 'Edit'))
     press(KEY.d)
+    await flushPromises()
 
-    expect(window.confirm).toHaveBeenCalledWith('Are you sure to delete expression?')
+    expect(window.confirm).toHaveBeenCalledWith('Are you sure to delete expression?\nThis deletes 1 expression(s) and 2 tagged content(s).')
+    expect({
+        count: context().countExpressionDeletion.mock.calls,
+        next: context().getNextExpression.mock.calls,
+        deleted: context().deleteExpression.mock.calls,
+    }).toEqual({count: [[7]], next: [[7, 1]], deleted: [[7]]})
+})
+
+test('delete confirmation states expression and tagged content counts', async () => {
+    let answer
+    const {container, context} = render({
+        // A count that the server answers when the test says so
+        countExpressionDeletion: vi.fn(() => new Promise(resolve => { answer = resolve })),
+    })
+    const sent = () => ({next: context().getNextExpression.mock.calls, deleted: context().deleteExpression.mock.calls})
+    fireEvent.click(button(container, 'Edit'))
+
+    fireEvent.click(button(container, 'Delete'))
+
+    // The count is asked for first; nothing is confirmed nor sent before its answer
+    expect(context().countExpressionDeletion.mock.calls).toEqual([[7]])
+    await flushPromises()
+    expect(window.confirm).not.toHaveBeenCalled()
+    expect(sent()).toEqual({next: [], deleted: []})
+
+    answer({deleted: 1, taggedContentDeleted: 4})
+    await flushPromises()
+
+    expect(window.confirm.mock.calls).toEqual([['Are you sure to delete expression?\nThis deletes 1 expression(s) and 4 tagged content(s).']])
+    expect(sent()).toEqual({next: [[7, 1]], deleted: [[7]]})
+})
+
+test('failed count request cancels deletion', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const {container, context} = render({countExpressionDeletion: vi.fn(() => refuse(503))})
+    fireEvent.click(button(container, 'Edit'))
+
+    fireEvent.click(button(container, 'Delete'))
+    await flushPromises()
+
+    // The failure is logged; nothing is confirmed, deleted nor loaded again
+    expect(console.error.mock.calls.map(([message, error]) => [message, error.response.status])).toEqual([
+        ['Failed to count what deleting expression #7 removes', 503],
+    ])
+    expect(window.confirm).not.toHaveBeenCalled()
     expect({
         next: context().getNextExpression.mock.calls,
         deleted: context().deleteExpression.mock.calls,
-    }).toEqual({next: [[7, 1]], deleted: [[7]]})
-    await flushPromises()
+        land: context().getLand.mock.calls,
+        list: context().getExpressions.mock.calls,
+    }).toEqual({next: [], deleted: [], land: [], list: []})
+})
+
+test('count answered after another expression opened deletes nothing', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    let answer
+    const {container, context, updateContext} = render({
+        // A count that the server answers when the test says so
+        countExpressionDeletion: vi.fn(() => new Promise(resolve => { answer = resolve })),
+    })
+    fireEvent.click(button(container, 'Edit'))
+    fireEvent.click(button(container, 'Delete'))
+
+    // The user opens expression 8 before the server answers the count
+    updateContext({currentExpression: {...EXPRESSION, id: 8, title: 'Eight'}, currentExpressionTS: 2})
+    await act(async () => {
+        answer({deleted: 1, taggedContentDeleted: 2})
+        await flushPromises()
+    })
+
+    // The gesture is abandoned: nothing is confirmed, deleted nor loaded again
+    expect({
+        confirmed: window.confirm.mock.calls,
+        next: context().getNextExpression.mock.calls,
+        deleted: context().deleteExpression.mock.calls,
+        land: context().getLand.mock.calls,
+        list: context().getExpressions.mock.calls,
+        expression: context().getExpression.mock.calls,
+    }).toEqual({confirmed: [], next: [], deleted: [], land: [], list: [], expression: []})
+    // One line in the log says so
+    expect(console.error.mock.calls).toEqual([
+        ['Abandoned deleting expression #7: the expression in view changed before its count answered'],
+    ])
 })
 
 test('delete expression reloads after delete settles', async () => {
     let answer
     const {container, context} = render({
+        countExpressionDeletion: counted(),
         // A deletion that the server answers when the test says so
         deleteExpression: vi.fn(() => new Promise(resolve => { answer = resolve })),
     })
@@ -185,6 +269,8 @@ test('delete expression reloads after delete settles', async () => {
     fireEvent.click(button(container, 'Edit'))
 
     fireEvent.click(button(container, 'Delete'))
+    // The count answers, then the confirmation
+    await flushPromises()
 
     // The next expression is asked for before the deletion
     expect({next: context().getNextExpression.mock.calls, deleted: context().deleteExpression.mock.calls})
@@ -192,7 +278,6 @@ test('delete expression reloads after delete settles', async () => {
     expect(context().getNextExpression.mock.invocationCallOrder[0])
         .toBeLessThan(context().deleteExpression.mock.invocationCallOrder[0])
     // Nothing loads again while the deletion has no answer
-    await flushPromises()
     expect(reloads()).toEqual({land: [], list: []})
 
     answer(true)
@@ -243,6 +328,7 @@ test('media deletion answered after leaving the expression reloads nothing', asy
 test('failed deletions are logged then the views reload', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const {container, context} = render({
+        countExpressionDeletion: counted(),
         deleteExpression: vi.fn(() => refuse(403)),
         deleteMedia: vi.fn(() => refuse(500)),
     })
@@ -254,10 +340,11 @@ test('failed deletions are logged then the views reload', async () => {
         await flushPromises()
     })
 
-    // Each failure is logged, nothing else; the land, the list and the expression load again
+    // Each failure is logged, nothing else; the land, the list and the expression load again. The
+    // deletion of the expression waits for its count, so its failure comes second
     expect(console.error.mock.calls.map(([message, error]) => [message, error && error.response ? error.response.status : error])).toEqual([
-        ['Failed to delete expression #7', 403],
         ['Failed to delete media https://example.org/a.png', 500],
+        ['Failed to delete expression #7', 403],
     ])
     expect({
         land: context().getLand.mock.calls,
@@ -320,11 +407,12 @@ test('shortcuts ignore modifier keys', () => {
     expect({
         readable: context().getReadable.mock.calls,
         saved: context().saveReadable.mock.calls,
+        counted: context().countExpressionDeletion.mock.calls,
         deleted: context().deleteExpression.mock.calls,
         prev: context().getPrevExpression.mock.calls,
         next: context().getNextExpression.mock.calls,
         closed: context().getExpression.mock.calls,
-    }).toEqual({readable: [], saved: [], deleted: [], prev: [], next: [], closed: []})
+    }).toEqual({readable: [], saved: [], counted: [], deleted: [], prev: [], next: [], closed: []})
     expect(window.confirm).not.toHaveBeenCalled()
     // Still in edit mode, the change kept
     expect(textarea(container).value).toBe('edited text')

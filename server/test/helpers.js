@@ -22,6 +22,7 @@ const jwtSecret = crypto.randomBytes(32).toString("hex")
 
 let root // temporary directory of this test process
 let template // promise of the template database, built once
+let templateWithoutCascade // the same, from schema.sql without its ON DELETE CASCADE clauses
 let copies = 0
 let users = 0
 let started = false
@@ -79,25 +80,31 @@ export const openDb = async (file) => {
     return db
 }
 
-const buildTemplate = async () => {
-    const file = path.join(tempRoot(), "template.db")
+const buildTemplate = async (name, schema) => {
+    const file = path.join(tempRoot(), name)
     const db = await open(file, sqlite.OPEN_READWRITE | sqlite.OPEN_CREATE)
-    await db.exec(fs.readFileSync(path.join(fixtures, "schema.sql"), "utf8"))
+    await db.exec(schema)
     await db.exec(fs.readFileSync(path.join(fixtures, "seed.sql"), "utf8"))
     await db.close()
     return file
 }
 
+const readSchema = () => fs.readFileSync(path.join(fixtures, "schema.sql"), "utf8")
+
 /**
  * Creates a fresh engine database: a copy of a template built once from schema.sql and seed.sql.
  * @param {string} [directory] - Directory of the copy, which must exist: DATA_ROOT of startApp()
  * for a database the server may open; the temporary directory of the test process by default.
+ * @param {object} [options]
+ * @param {boolean} [options.cascade] - false for a schema whose foreign keys keep their target but
+ * lose their ON DELETE CASCADE clauses; true by default.
  * @returns {Promise<string>} Path of the copy, whose file name is unique in the test process.
  */
-export const createEngineDb = async (directory = tempRoot()) => {
+export const createEngineDb = async (directory = tempRoot(), { cascade = true } = {}) => {
     const file = path.join(directory, `engine-${++copies}.db`)
-    template ??= buildTemplate()
-    fs.copyFileSync(await template, file)
+    if (cascade) template ??= buildTemplate("template.db", readSchema())
+    else templateWithoutCascade ??= buildTemplate("template-without-cascade.db", readSchema().replaceAll(" ON DELETE CASCADE", ""))
+    fs.copyFileSync(await (cascade ? template : templateWithoutCascade), file)
     return file
 }
 
@@ -252,10 +259,11 @@ export const authed = async (app, role = "admin") => {
  * Connects the application to a fresh copy of the engine database, placed directly under
  * DATA_ROOT and designated by its file name, with the token of authed().
  * @param {object} app - What startApp() returned.
+ * @param {object} [options] - cascade, as for createEngineDb().
  * @returns {Promise<string>} Path of the database, which later calls of authed() name.
  */
-export const connectFreshDb = async (app) => {
-    const file = await createEngineDb(app.dataRoot)
+export const connectFreshDb = async (app, options) => {
+    const file = await createEngineDb(app.dataRoot, options)
     const response = await app.request("/api/connect", {
         method: "POST",
         json: { db: path.basename(file) },

@@ -11,9 +11,10 @@
 // CLOSE_WAIT_MS (8 s) après le signal : avec le code 0 si toutes ont répondu et que les instructions
 // SQL qu'elles ont mises en file se sont achevées, admin.db fermée en dernier, après les écritures
 // d'un login ; sinon par SIGKILL, après avoir écrit au journal le nombre de bases encore tenues
-// par une requête. Ni une requête sans base, un envoi par exemple,
-// ni une instruction déjà en file, celles que deleteExpression laisse après sa réponse par exemple,
-// n'y comptent. Un second signal l'arrête sur-le-champ. Réserve : une écriture de tags qui attend
+// par une requête. Ni une requête sans base, un envoi par exemple, ni une instruction encore en
+// file après la réponse de sa requête n'y comptent ; deleteExpression n'en laisse aucune : elle
+// répond après le COMMIT de sa transaction, tenue sur une connexion qui lui est propre et fermée
+// avant la réponse. Un second signal l'arrête sur-le-champ. Réserve : une écriture de tags qui attend
 // une base verrouillée par un autre programme peut figer la boucle d'événements plus longtemps que
 // DB_BUSY_TIMEOUT_MS, jusqu'à deux fois ce délai environ. Un signal reçu pendant le gel n'est
 // traité qu'au dégel, les 8 s ne courent qu'à partir de là, et un second signal reçu pendant le

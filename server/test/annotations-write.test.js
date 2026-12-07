@@ -6,7 +6,8 @@
 
 import test, { after, afterEach, before, beforeEach } from "node:test"
 import assert from "node:assert/strict"
-import { authed, connectFreshDb, eventually, openDb, startApp } from "./helpers.js"
+import { setTimeout as delay } from "node:timers/promises"
+import { authed, connectFreshDb, openDb, startApp } from "./helpers.js"
 
 let app
 let db // second connection to the database the server writes
@@ -194,11 +195,8 @@ test("POST /api/deleteExpression answers 403 for a user token and deletes nothin
 
     await assertAnswer(res, 403, { error: "Accès réservé au rôle admin" })
     // A deletion of the admin role, asked once the refusal is answered. The server answers it
-    // before it deletes (CLI-028), and runs the statements of a deletion one after the other on
-    // the one connection of the database: once its row is gone, whatever the refused request
-    // could have queued there has run.
-    await assertAnswer(await post("/api/deleteExpression", { id: 6 }), 200, true)
-    await eventually(async () => assert.equal((await ids("expression")).includes(6), false))
+    // once its transaction has committed: the state read then is final.
+    await assertAnswer(await post("/api/deleteExpression", { id: 6 }), 200, { deleted: 1, taggedContentDeleted: 0 })
     assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5])
 })
 
@@ -210,33 +208,70 @@ test("GET /api/deleteExpression answers 404 and deletes nothing", async () => {
     assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5, 6])
 })
 
-test("POST /api/deleteExpression answers true before deleting (defect CLI-028)", async () => {
-    // The test holds the write lock: the server cannot delete before the lock is released.
+test("POST /api/deleteExpression answers after the commit with the deleted counts", async () => {
+    // The test holds the write lock: the server can neither delete nor answer before it is released.
     await db.run("BEGIN IMMEDIATE")
-    const res = await post("/api/deleteExpression", { id: 1 })
-    await assertAnswer(res, 200, true)
+    let answered = false
+    const res = post("/api/deleteExpression", { id: 1 }).then((response) => {
+        answered = true
+        return response
+    })
+    await delay(300)
+    assert.equal(answered, false, "the server answered while the write lock was held")
     assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5, 6])
     await db.run("ROLLBACK")
 
-    // The route deletes no tagged content itself: these rows go with the cascade of the schema.
-    await eventually(async () => {
-        assert.deepEqual(await ids("expression"), [2, 3, 4, 5, 6])
-        assert.deepEqual(await ids("media"), [3])
-        assert.deepEqual(await links(), [{ source_id: 2, target_id: 3 }])
-        assert.deepEqual(await ids("taggedcontent"), [3])
-    })
+    // The answer counts the expression and the tagged contents of its cascade; when it comes, the
+    // expression and every row that depends on it are gone.
+    await assertAnswer(await res, 200, { deleted: 1, taggedContentDeleted: 2 })
+    assert.deepEqual(await ids("expression"), [2, 3, 4, 5, 6])
+    assert.deepEqual(await ids("media"), [3])
+    assert.deepEqual(await links(), [{ source_id: 2, target_id: 3 }])
+    assert.deepEqual(await ids("taggedcontent"), [3])
+})
+
+test("POST /api/deleteExpression dryRun reports the counts and deletes nothing", async () => {
+    const res = await post("/api/deleteExpression", { id: [1, 2], dryRun: true })
+
+    await assertAnswer(res, 200, { deleted: 2, taggedContentDeleted: 3 })
+    // A dry run asked by anything but a boolean is refused: it is never read as a deletion.
+    await assertAnswer(await post("/api/deleteExpression", { id: [1, 2], dryRun: "true" }), 400, { error: "Invalid parameter: dryRun must be a boolean" })
+    assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5, 6])
+    assert.deepEqual(await ids("media"), [1, 2, 3])
+    assert.deepEqual(await links(), [{ source_id: 1, target_id: 2 }, { source_id: 2, target_id: 3 }])
+    assert.deepEqual(await contentRows(), seedContents)
+})
+
+test("POST /api/deleteExpression answers 409 and deletes nothing on a schema without cascade clauses", async () => {
+    await db.close()
+    db = await openDb(await connectFreshDb(app, { cascade: false }))
+
+    const res = await post("/api/deleteExpression", { id: 1 })
+
+    await assertAnswer(res, 409, { error: "Deletion refused: the foreign keys of taggedcontent, media, expressionlink to expression are not ON DELETE CASCADE" })
+    assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5, 6])
+    assert.deepEqual(await ids("media"), [1, 2, 3])
+    assert.deepEqual(await links(), [{ source_id: 1, target_id: 2 }, { source_id: 2, target_id: 3 }])
+    assert.deepEqual(await contentRows(), seedContents)
+})
+
+test("POST /api/deleteExpression answers 404 when no expression matches", async () => {
+    const res = await post("/api/deleteExpression", { id: [98, 99] })
+
+    await assertAnswer(res, 404, { error: "No expression matches the given id(s)" })
+    assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5, 6])
+    assert.deepEqual(await ids("media"), [1, 2, 3])
+    assert.deepEqual(await links(), [{ source_id: 1, target_id: 2 }, { source_id: 2, target_id: 3 }])
 })
 
 test("POST /api/deleteExpression deletes every expression of an id array", async () => {
     const res = await post("/api/deleteExpression", { id: [1, 2] })
 
-    await assertAnswer(res, 200, true)
-    await eventually(async () => {
-        assert.deepEqual(await ids("expression"), [3, 4, 5, 6])
-        assert.deepEqual(await ids("media"), [])
-        assert.deepEqual(await links(), [])
-        assert.deepEqual(await ids("taggedcontent"), [])
-    })
+    await assertAnswer(res, 200, { deleted: 2, taggedContentDeleted: 3 })
+    assert.deepEqual(await ids("expression"), [3, 4, 5, 6])
+    assert.deepEqual(await ids("media"), [])
+    assert.deepEqual(await links(), [])
+    assert.deepEqual(await ids("taggedcontent"), [])
 })
 
 test("POST /api/deleteExpression answers 400 without id", async () => {
@@ -252,14 +287,13 @@ test("POST /api/deleteExpression answers 400 for an id that is neither a positiv
         await assertAnswer(await post("/api/deleteExpression", { id }), 400, invalid)
     }
     await assertAnswer(await postWithoutBody("/api/deleteExpression"), 400, missingId)
-    // The route answers before it deletes (CLI-028): a deletion asked last, once its row is gone,
-    // shows that none of the refused ones has queued a statement before it.
-    await assertAnswer(await post("/api/deleteExpression", { id: 6 }), 200, true)
-    await eventually(async () => assert.equal((await ids("expression")).includes(6), false))
+    // A deletion asked last answers once its transaction has committed: the state read then shows
+    // that none of the refused ones has deleted anything.
+    await assertAnswer(await post("/api/deleteExpression", { id: 6 }), 200, { deleted: 1, taggedContentDeleted: 0 })
     assert.deepEqual(await ids("expression"), [1, 2, 3, 4, 5])
 })
 
 test("POST /api/deleteExpression accepts ids written as strings of digits", async () => {
-    await assertAnswer(await post("/api/deleteExpression", { id: ["5", 6] }), 200, true)
-    await eventually(async () => assert.deepEqual(await ids("expression"), [1, 2, 3, 4]))
+    await assertAnswer(await post("/api/deleteExpression", { id: ["5", 6] }), 200, { deleted: 2, taggedContentDeleted: 0 })
+    assert.deepEqual(await ids("expression"), [1, 2, 3, 4])
 })

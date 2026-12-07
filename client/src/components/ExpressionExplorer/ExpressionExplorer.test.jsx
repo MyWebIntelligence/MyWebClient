@@ -50,6 +50,8 @@ afterEach(() => {
 
 // What console.error received: each message, with the status of the refusal it logs
 const logged = () => console.error.mock.calls.map(([message, error]) => [message, error && error.response ? error.response.status : error])
+// What the server counts before deleting the selection, answered at once
+const counted = () => vi.fn(() => Promise.resolve({deleted: 1, taggedContentDeleted: 2}))
 
 test('lists expressions with page indicator', () => {
     const {container} = renderWithContext(<ExpressionExplorer/>, LISTED)
@@ -102,6 +104,7 @@ test('drop selection reloads after delete settles', async () => {
     let answer
     const {container, context} = renderWithContext(<ExpressionExplorer/>, {
         ...LISTED,
+        countExpressionDeletion: counted(),
         // A deletion that the server answers when the test says so
         deleteExpression: vi.fn(() => new Promise(resolve => { answer = resolve })),
     })
@@ -109,11 +112,12 @@ test('drop selection reloads after delete settles', async () => {
     selectRow(container, 8)
 
     fireEvent.click(button(container, 'Drop selection'))
+    // The count answers, then the confirmation
+    await flushPromises()
 
-    expect(window.confirm).toHaveBeenCalledWith('Are you sure to drop selected expressions?')
+    expect(window.confirm).toHaveBeenCalledWith('Are you sure to drop selected expressions?\nThis deletes 1 expression(s) and 2 tagged content(s).')
     expect(context().deleteExpression.mock.calls).toEqual([[[8]]])
     // Nothing loads again while the deletion has no answer
-    await flushPromises()
     expect(reloads()).toEqual({land: [], list: []})
 
     answer(true)
@@ -122,10 +126,36 @@ test('drop selection reloads after delete settles', async () => {
     expect(reloads()).toEqual({land: [[1]], list: [[1]]})
 })
 
+test('drop selection confirmation states counts', async () => {
+    let answer
+    const {container, context} = renderWithContext(<ExpressionExplorer/>, {
+        ...LISTED,
+        // A count that the server answers when the test says so
+        countExpressionDeletion: vi.fn(() => new Promise(resolve => { answer = resolve })),
+    })
+    selectRow(container, 7)
+    selectRow(container, 8)
+
+    fireEvent.click(button(container, 'Drop selection'))
+
+    // The count of the selection is asked for first; nothing is confirmed nor deleted before its answer
+    expect(context().countExpressionDeletion.mock.calls).toEqual([[[7, 8]]])
+    await flushPromises()
+    expect(window.confirm).not.toHaveBeenCalled()
+    expect(context().deleteExpression).not.toHaveBeenCalled()
+
+    answer({deleted: 2, taggedContentDeleted: 5})
+    await flushPromises()
+
+    expect(window.confirm.mock.calls).toEqual([['Are you sure to drop selected expressions?\nThis deletes 2 expression(s) and 5 tagged content(s).']])
+    expect(context().deleteExpression.mock.calls).toEqual([[[7, 8]]])
+})
+
 test('failed delete is logged then list reloads', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const {container, context} = renderWithContext(<ExpressionExplorer/>, {
         ...LISTED,
+        countExpressionDeletion: counted(),
         deleteExpression: vi.fn(() => refuse(403)),
     })
     selectRow(container, 8)
@@ -142,12 +172,16 @@ test('drop answered after another land opened reloads nothing', async () => {
     let answer
     const {container, context, updateContext} = renderWithContext(<ExpressionExplorer/>, {
         ...LISTED,
+        countExpressionDeletion: counted(),
         deleteExpression: vi.fn(() => new Promise(resolve => { answer = resolve })),
     })
     selectRow(container, 8)
     fireEvent.click(button(container, 'Drop selection'))
+    // The count answers: the deletion is sent
+    await flushPromises()
+    expect(context().deleteExpression.mock.calls).toEqual([[[8]]])
 
-    // The user opens the second land before the server answers
+    // The user opens the second land before the server answers the deletion
     updateContext({currentLand: {...LAND, id: 2, name: 'land two'}, expressions: []})
     await act(async () => {
         answer(true)
@@ -158,20 +192,54 @@ test('drop answered after another land opened reloads nothing', async () => {
     expect({land: context().getLand.mock.calls, list: context().getExpressions.mock.calls}).toEqual({land: [], list: []})
 })
 
+test('count answered after another land opened drops nothing', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    let answer
+    const {container, context, updateContext} = renderWithContext(<ExpressionExplorer/>, {
+        ...LISTED,
+        // A count that the server answers when the test says so
+        countExpressionDeletion: vi.fn(() => new Promise(resolve => { answer = resolve })),
+    })
+    selectRow(container, 8)
+    fireEvent.click(button(container, 'Drop selection'))
+
+    // The user opens the second land before the server answers the count
+    updateContext({currentLand: {...LAND, id: 2, name: 'land two'}, expressions: []})
+    await act(async () => {
+        answer({deleted: 1, taggedContentDeleted: 2})
+        await flushPromises()
+    })
+
+    // The gesture is abandoned: nothing is confirmed, deleted nor loaded again
+    expect({
+        confirmed: window.confirm.mock.calls,
+        deleted: context().deleteExpression.mock.calls,
+        land: context().getLand.mock.calls,
+        list: context().getExpressions.mock.calls,
+    }).toEqual({confirmed: [], deleted: [], land: [], list: []})
+    // One line in the log says so
+    expect(logged()).toEqual([
+        ['Abandoned deleting expressions 8: the land in view changed before their count answered', undefined],
+    ])
+})
+
 test('d key drops only with a selection', async () => {
-    const {container, context} = renderWithContext(<ExpressionExplorer/>, LISTED)
+    const {container, context} = renderWithContext(<ExpressionExplorer/>, {...LISTED, countExpressionDeletion: counted()})
 
     press(KEY.d)
+    await flushPromises()
 
+    // Without a selection, not even the count that comes before the confirmation
+    expect(context().countExpressionDeletion).not.toHaveBeenCalled()
     expect(window.confirm).not.toHaveBeenCalled()
     expect(context().deleteExpression).not.toHaveBeenCalled()
 
     selectRow(container, 7)
     press(KEY.d)
+    await flushPromises()
 
     expect(window.confirm).toHaveBeenCalledTimes(1)
     expect(context().deleteExpression.mock.calls).toEqual([[[7]]])
-    await flushPromises()
 })
 
 test('shortcuts ignore modifier keys', async () => {
@@ -184,6 +252,7 @@ test('shortcuts ignore modifier keys', async () => {
     press(KEY.d, {altKey: true})
 
     expect(context().setCurrentPage).not.toHaveBeenCalled()
+    expect(context().countExpressionDeletion).not.toHaveBeenCalled()
     expect(window.confirm).not.toHaveBeenCalled()
     expect(context().deleteExpression).not.toHaveBeenCalled()
     await flushPromises()
@@ -281,12 +350,14 @@ test('next expression answered after the deletion stays open', async () => {
 test('deletion from the expression view answered after another land opened keeps that land', async () => {
     let answer
     const {container, context} = await openExpression({
-        '/api/deleteExpression': () => new Promise(resolve => { answer = resolve }),
+        // The count is answered at once, the deletion when the test says so
+        '/api/deleteExpression': body => body.dryRun ? reply({deleted: 1, taggedContentDeleted: 0})
+            : new Promise(resolve => { answer = resolve }),
     })
     await act(async () => {
         fireEvent.click(button(container, 'Delete'))
         await flushPromises()
-        // The user opens the second land before the server answers: the view closes
+        // The user opens the second land before the server answers the deletion: the view closes
         context().getLand(2)
         await flushPromises()
     })

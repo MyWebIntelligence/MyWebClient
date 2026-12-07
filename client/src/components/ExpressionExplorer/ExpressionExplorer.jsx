@@ -26,28 +26,42 @@ function ExpressionExplorer() {
 
     /**
      * Supprime toutes les expressions actuellement sélectionnées dans la liste.
-     * Demande confirmation à l'utilisateur. Si confirmé, récupère les IDs des expressions
-     * sélectionnées et appelle la fonction de suppression du contexte.
+     * Récupère les IDs des expressions sélectionnées, demande au serveur ce que leur suppression
+     * emporterait, et l'écrit dans la confirmation ; un décompte en échec, ou illisible (null), est
+     * journalisé et annule le geste, comme un décompte reçu après que l'utilisateur a ouvert un autre
+     * land. Si l'utilisateur confirme, appelle la fonction de suppression du contexte.
      * Une fois la suppression aboutie, succès ou échec, met à jour les données du "land" et la
      * liste des expressions, si ce land est toujours affiché ; un échec est journalisé.
      */
     const dropSelected = useCallback(_ => {
-        if (selected && window.confirm("Are you sure to drop selected expressions?")) {
+        if (selected) {
             const cbs = document.querySelectorAll(".expressionSelect:checked")
             let ids = []
             cbs.forEach(cb => {
                 ids.push(parseInt(cb.dataset.expressionid))
             })
             const landId = context.currentLand.id
-            context.deleteExpression(ids)
-                .catch(error => console.error(`Failed to delete expressions ${ids}`, error))
-                .then(_ => {
-                    // Rien à recharger si l'utilisateur a ouvert un autre land entre-temps
-                    if (context.shownLandId() === landId) {
-                        context.getLand(landId)
-                        context.getExpressions(landId)
-                    }
-                })
+            // Une exception levée dans le rappel du décompte, celle d'un décompte null comprise, suit
+            // le chemin d'un décompte en échec, le dernier catch
+            context.countExpressionDeletion(ids).then(counts => {
+                // Ni confirmation ni suppression si l'utilisateur a ouvert un autre land entre-temps
+                if (context.shownLandId() !== landId) {
+                    console.error(`Abandoned deleting expressions ${ids}: the land in view changed before their count answered`)
+                    return
+                }
+                if (!window.confirm(`Are you sure to drop selected expressions?\nThis deletes ${counts.deleted} expression(s) and ${counts.taggedContentDeleted} tagged content(s).`)) {
+                    return
+                }
+                context.deleteExpression(ids)
+                    .catch(error => console.error(`Failed to delete expressions ${ids}`, error))
+                    .then(_ => {
+                        // Rien à recharger si l'utilisateur a ouvert un autre land entre-temps
+                        if (context.shownLandId() === landId) {
+                            context.getLand(landId)
+                            context.getExpressions(landId)
+                        }
+                    })
+            }).catch(error => console.error(`Failed to count what deleting expressions ${ids} removes`, error))
         }
     }, [context, selected]) // Ajout de context et selected comme dépendances
 

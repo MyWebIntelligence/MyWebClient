@@ -4,8 +4,10 @@
 // directement sous DATA_ROOT, ramené à son nom. Le registre garde une connexion par fichier,
 // ouverte à la première demande et contrôlée avant de servir, rouverte quand le fichier est
 // remplacé sous son nom, et fermée à l'arrêt du serveur ; l'ancienne connexion d'un fichier
-// remplacé se ferme quand la dernière requête qui la tenait l'a rendue. Ce module n'importe ni
-// app.js ni authRoutes.js : il n'ouvre aucune base à l'import.
+// remplacé se ferme quand la dernière requête qui la tenait l'a rendue. Une transaction ne
+// s'ouvre jamais sur cette connexion partagée : withTransaction lui ouvre une connexion propre sur
+// le même fichier. Ce module n'importe ni app.js ni authRoutes.js : il n'ouvre aucune base à
+// l'import.
 
 import fs from 'fs'
 import path from 'path'
@@ -300,9 +302,10 @@ const entryOf = ({ file, key }) => {
 
 // Prend la connexion de la base désignée pour une requête : un détenteur de plus. La fonction
 // `release` qu'elle rend en retire un ; la dernière requête à rendre une connexion retirée du
-// registre la ferme. Lève l'erreur de la désignation.
+// registre la ferme. Rend aussi `file`, le chemin réel du fichier. Lève l'erreur de la désignation.
 const holdDatabase = (value) => {
-    const entry = entryOf(locate(value))
+    const located = locate(value)
+    const entry = entryOf(located)
     entry.holders += 1
     const release = () => {
         entry.holders -= 1
@@ -310,12 +313,13 @@ const holdDatabase = (value) => {
             closeEntry(entry)
         }
     }
-    return { opening: entry.opening, release }
+    return { opening: entry.opening, file: located.file, release }
 }
 
 /**
  * Middleware des routes de données : ouvre la base que nomme l'en-tête X-MWI-Database et la pose
- * en `req.db`, que la requête tient jusqu'à sa réponse. Le nom y arrive encodé par
+ * en `req.db`, que la requête tient jusqu'à sa réponse, avec le chemin réel de son fichier en
+ * `req.dbPath`, sur lequel withTransaction ouvre sa propre connexion. Le nom y arrive encodé par
  * encodeURIComponent, car un nom hors ASCII ne passe pas tel quel dans un en-tête HTTP ; il est
  * décodé ici. Répond lui-même : 400 sans en-tête ou pour un encodage mal formé, sinon le statut du
  * refus.
@@ -363,12 +367,83 @@ export const selectDatabase = (req, res, next) => {
     held.opening.then(
         (db) => {
             req.db = db
+            req.dbPath = held.file
             next()
         },
         (err) => {
             res.status(err.status).json({ error: err.message })
         }
     ).catch(next)
+}
+
+/**
+ * Exécute `work` dans une transaction, sur une connexion ouverte pour elle sur le fichier de la
+ * base que la requête désigne (`req.dbPath`, posé par selectDatabase), et jamais sur la connexion
+ * partagée `req.db` : une transaction ouverte sur celle-ci recevrait les écritures des autres
+ * requêtes qui nomment la même base, et son annulation les emporterait.
+ * Avant toute transaction, la connexion reçoit les clés étrangères et le délai d'attente d'un
+ * verrou (DB_BUSY_TIMEOUT_MS), puis relit les clés étrangères et refuse de servir si elles ne sont
+ * pas actives. BEGIN IMMEDIATE prend le verrou d'écriture d'emblée : tenu par un autre écrivain, il
+ * s'attend jusqu'au délai, puis la transaction échoue sur SQLITE_BUSY. Les instructions du travail
+ * s'exécutent dans l'ordre où il les attend. COMMIT quand le travail est tenu ; ROLLBACK quand il
+ * est rompu ou que le COMMIT échoue, puis l'erreur est relancée. La connexion se ferme dans tous
+ * les cas, avant que la promesse rendue ne se règle.
+ * @param {object} req - Une requête passée par selectDatabase.
+ * @param {Function} work - Reçoit { run, get, all }, qui rendent des promesses : run(sql, params)
+ * se résout en { lastID, changes }, get(sql, params) en la première ligne, all(sql, params) en
+ * toutes les lignes. Rend une promesse.
+ * @returns {Promise<*>} Ce que le travail a rendu, une fois validé. Rejetée, une fois la
+ * transaction annulée, par l'erreur du travail ou de la base, dont le `code` SQLite reste lisible
+ * par l'appelant (SQLITE_BUSY : base verrouillée par un autre processus).
+ */
+export const withTransaction = async (req, work) => {
+    const db = await new Promise((resolve, reject) => {
+        const opened = new sqlite.Database(req.dbPath, sqlite.OPEN_READWRITE, (openErr) => (openErr ? reject(openErr) : resolve(opened)))
+    })
+    const call = (method) => (sql, params = []) => new Promise((resolve, reject) => {
+        db[method](sql, params, function (err, result) {
+            if (err) {
+                return reject(err)
+            }
+            resolve(method === 'run' ? { lastID: this.lastID, changes: this.changes } : result)
+        })
+    })
+    const run = call('run')
+    const all = call('all')
+    // La première ligne de all, comme dans le harnais des tests : une instruction de db.get n'est
+    // pas menée à son terme
+    const get = async (sql, params) => (await all(sql, params))[0]
+    let begun = false
+    try {
+        await query(db, 'PRAGMA foreign_keys = ON')
+        const busyTimeout = positiveInteger('DB_BUSY_TIMEOUT_MS', process.env.DB_BUSY_TIMEOUT_MS, DEFAULT_BUSY_TIMEOUT_MS, MAX_BUSY_TIMEOUT_MS)
+        await query(db, `PRAGMA busy_timeout = ${busyTimeout}`)
+        const [foreignKeys] = await query(db, 'PRAGMA foreign_keys')
+        if (!foreignKeys || foreignKeys.foreign_keys !== 1) {
+            throw new Error('Clés étrangères inactives sur la connexion de la transaction')
+        }
+        await run('BEGIN IMMEDIATE')
+        begun = true
+        const result = await work({ run, get, all })
+        await run('COMMIT')
+        return result
+    } catch (err) {
+        if (begun) {
+            // Une annulation qui échoue s'écrit au journal sans masquer l'erreur qui l'a demandée ;
+            // la fermeture de la connexion abandonne alors la transaction
+            await run('ROLLBACK').catch((rollbackErr) => {
+                console.error(`[Bases] Annulation impossible: ${rollbackErr.code || rollbackErr.message}`)
+            })
+        }
+        throw err
+    } finally {
+        await new Promise((resolve) => db.close((closeErr) => {
+            if (closeErr) {
+                console.error(`[Bases] Fermeture impossible: ${closeErr.code || closeErr.message}`)
+            }
+            resolve()
+        }))
+    }
 }
 
 /**

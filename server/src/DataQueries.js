@@ -8,7 +8,7 @@
 
 import crypto from "crypto" // Pour l'identifiant d'une réponse d'erreur
 import Mercury from "@postlight/mercury-parser" // Utilisé pour extraire le contenu "lisible" d'URLs
-import { connectDatabase } from "./databases.js"
+import { connectDatabase, withTransaction } from "./databases.js"
 
 // La base de chaque requête est `req.db`, posée par le middleware selectDatabase de databases.js
 // d'après l'en-tête X-MWI-Database : la connexion de la base que la requête nomme, partagée par
@@ -194,6 +194,14 @@ const positiveId = value => {
     const id = typeof value === 'number' ? value
         : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
     return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+// Tables dont une ligne dépend d'une expression, et leurs colonnes qui la désignent : une
+// suppression d'expressions compte sur la cascade de chacune de ces clés (CLI-028).
+const EXPRESSION_DEPENDENTS = {
+    taggedcontent: ['expression_id'],
+    media: ['expression_id'],
+    expressionlink: ['source_id', 'target_id'],
 }
 
 // Réponse d'une requête que la base, ou l'analyse d'une page par Mercury, a fait échouer : 503 quand
@@ -585,8 +593,21 @@ const DataQueries = {
         }
     }),
 
+    /**
+     * API Route: POST /api/deleteExpression
+     * Supprime une ou plusieurs expressions dans une transaction (withTransaction), et répond après
+     * sa validation. Un seul DELETE, sur expression : contenus tagués, médias, liens et paragraphes
+     * partent par les cascades du schéma. Celles de taggedcontent, media et expressionlink sont
+     * contrôlées d'abord ; s'il en manque une, rien n'est supprimé (409). Après le DELETE, aucune
+     * ligne de ces trois tables ne doit plus désigner une expression supprimée, sinon tout est annulé.
+     * @param {object} req - L'objet requête Express. `req.body.id` : un identifiant ou un tableau
+     * non vide d'identifiants ; `req.body.dryRun` : true pour le seul décompte, sans rien écrire.
+     * @param {object} res - L'objet réponse Express. Retourne `{deleted, taggedContentDeleted}`, le
+     * nombre d'expressions trouvées et celui de leurs contenus tagués. 400 pour une désignation ou
+     * un dryRun mal formés, 404 si aucune expression ne correspond, 409 sans les cascades, 503 si un
+     * autre processus tient la base au-delà de DB_BUSY_TIMEOUT_MS, 500 sinon.
+     */
     deleteExpression: (req, res) => dbCheck(res, () => {
-        const db = req.db
         if (req.body.id === undefined) {
             console.error("Missing id for deleteExpression");
             res.status(400).json({ error: "Missing required parameter: id" });
@@ -599,26 +620,53 @@ const DataQueries = {
             res.status(400).json({ error: "Invalid parameter: id must be a positive integer or a non-empty array of positive integers" });
             return;
         }
+        // Un décompte demandé par autre chose qu'un booléen n'est jamais lu comme une suppression
+        if (req.body.dryRun !== undefined && typeof req.body.dryRun !== 'boolean') {
+            console.error("Invalid dryRun for deleteExpression:", req.body.dryRun);
+            res.status(400).json({ error: "Invalid parameter: dryRun must be a boolean" });
+            return;
+        }
+        const dryRun = req.body.dryRun === true;
+        const idPlaceholders = placeholders(ids);
 
-        db.serialize(() => {
-            const idPlaceholders = placeholders(ids);
-            db.run(`DELETE FROM expression WHERE id IN (${idPlaceholders})`, ids, function(err) {
-                if (err) console.error("Error deleting from expression:", err.message);
-                else console.log(`Deleted ${this.changes} rows from expression`);
-            });
-            db.run(`DELETE FROM media WHERE expression_id IN (${idPlaceholders})`, ids, function(err) {
-                if (err) console.error("Error deleting from media:", err.message);
-                else console.log(`Deleted ${this.changes} rows from media`);
-            });
-            const paramsForExpressionLink = [...ids, ...ids];
-            const sourcePlaceholders = placeholders(ids);
-            const targetPlaceholders = placeholders(ids);
-            db.run(`DELETE FROM expressionlink WHERE source_id IN (${sourcePlaceholders}) OR target_id IN (${targetPlaceholders})`, paramsForExpressionLink, function(err) {
-                if (err) console.error("Error deleting from expressionlink:", err.message);
-                else console.log(`Deleted ${this.changes} rows from expressionlink`);
-            });
-        })
-        return res.json(true); 
+        withTransaction(req, async ({ run, get, all }) => {
+            // E4 : sans cascade sur l'une de ces clés, le DELETE échouerait, ou laisserait des
+            // lignes orphelines si la clé n'est pas déclarée
+            const withoutCascade = [];
+            for (const [table, columns] of Object.entries(EXPRESSION_DEPENDENTS)) {
+                const keys = await all(`PRAGMA foreign_key_list(${table})`);
+                const cascades = column => keys.some(key => key.from === column && key.table.toLowerCase() === 'expression' && key.on_delete === 'CASCADE');
+                if (!columns.every(cascades)) withoutCascade.push(table);
+            }
+            if (withoutCascade.length > 0) {
+                return { status: 409, body: { error: `Deletion refused: the foreign keys of ${withoutCascade.join(', ')} to expression are not ON DELETE CASCADE` } };
+            }
+
+            const counted = await get(`SELECT COUNT(*) AS n FROM expression WHERE id IN (${idPlaceholders})`, ids);
+            if (counted.n === 0) {
+                return { status: 404, body: { error: "No expression matches the given id(s)" } };
+            }
+            const tagged = await get(`SELECT COUNT(*) AS n FROM taggedcontent WHERE expression_id IN (${idPlaceholders})`, ids);
+            const counts = { deleted: counted.n, taggedContentDeleted: tagged.n };
+            if (dryRun) {
+                return { status: 200, body: counts };
+            }
+
+            await run(`DELETE FROM expression WHERE id IN (${idPlaceholders})`, ids);
+            for (const [table, columns] of Object.entries(EXPRESSION_DEPENDENTS)) {
+                const where = columns.map(column => `${column} IN (${idPlaceholders})`).join(' OR ');
+                const left = await get(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`, columns.flatMap(() => ids));
+                if (left.n > 0) {
+                    throw new Error(`${left.n} row(s) of ${table} still point to a deleted expression`);
+                }
+            }
+            console.log(`Deleted ${counts.deleted} expression(s) and ${counts.taggedContentDeleted} tagged content(s)`);
+            return { status: 200, body: counts };
+        }).then(
+            // La connexion de la transaction est fermée : la réponse part après la dernière instruction
+            ({ status, body }) => res.status(status).json(body),
+            err => sendDbError(res, err, "Database error in deleteExpression")
+        );
     }),
 
     getTags: (req, res) => dbCheck(res, () => {

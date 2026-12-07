@@ -556,8 +556,8 @@ test("exits with code 0 within 2 s of SIGTERM once its requests have answered, a
     }
 })
 
-// The three tests wait for the deadline of 8 s: they run at the same time, each on a server of its
-// own.
+// The first two tests wait for the deadline of 8 s, the third shows a shutdown that does not reach
+// it: they run at the same time, each on a server of its own.
 describe("the deadline of the shutdown", { concurrency: true }, () => {
     // The second and the third server each read their accounts from a copy of their own, made before
     // any test starts: the accounts database only has the 1000 ms default wait of the sqlite3 module,
@@ -621,29 +621,39 @@ describe("the deadline of the shutdown", { concurrency: true }, () => {
         }
     })
 
-    test("stops by SIGKILL 8 s after SIGTERM while the deletions an answered request queued on a replaced database still wait", async (t) => {
-        const { run, at, file, headers } = await launchOnEngineDb("data-delete-replaced", { env: { ADMIN_DB_PATH: thirdAccounts } })
+    test("exits with code 0 within 2 s of SIGTERM once a deletion has answered 503 under the lock of another process, and leaves the replaced database as it was", async (t) => {
+        // A wait for the lock shorter than the 5 s the client of the deletion waits for its answer.
+        const { run, at, file, headers } = await launchOnEngineDb("data-delete-replaced", { env: { ADMIN_DB_PATH: thirdAccounts, DB_BUSY_TIMEOUT_MS: "500" } })
         try {
-            // The deletion answers before its three statements run; they wait for the exclusive lock
-            // of another process one after the other, 5000 ms each by default: longer than the
-            // shutdown may.
+            // A second name of the file, which stays on it once the database is replaced.
+            const former = path.join(dir, "data-delete-replaced-former.db")
+            fs.linkSync(file, former)
+            // The deletion answers once its transaction has ended: it waits for the exclusive lock of
+            // another process, then gives up, and nothing of it is left to run after its answer.
             const release = await holdLock(t, file, "exclusive")
-            assert.deepEqual(await postOnItsOwnConnection(at, "/api/deleteExpression", headers, { id: 3 }), { status: 200, body: true })
+            const deletion = await postOnItsOwnConnection(at, "/api/deleteExpression", headers, { id: 3 })
+            assert.deepEqual({ status: deletion.status, error: deletion.body.error }, { status: 503, error: "Database error in deleteExpression" })
             // The database is replaced by a rename and designated again: the former handle, which
-            // no request holds, is retired, and its close waits behind the deletions.
+            // no request holds and on which nothing waits, is retired and closes at once.
             const replacement = path.join(path.dirname(file), "replacement.db")
             fs.copyFileSync(await createEngineDb(), replacement)
             fs.renameSync(replacement, file)
             assert.equal(await getOnItsOwnConnection(at, "/api/lands", headers), 200)
             run.child.kill("SIGTERM")
-            const signalled = Date.now()
 
-            assert.deepEqual(await exitWithin(run, 9900), { code: null, signal: "SIGKILL" }, run.stderr)
-            const elapsed = run.exitedAt - signalled
-            assert.ok(elapsed >= 7500 && elapsed <= 9900, `stopped ${elapsed} ms after SIGTERM`)
-            assert.match(run.stderr, /Délai de 8000 ms passé : 0 base\(s\) encore tenue\(s\)/)
+            // The server exits while the other process still holds its lock.
+            assert.deepEqual(await exitWithin(run, 2000), { code: 0, signal: null }, run.stderr)
             assert.doesNotMatch(run.stderr, /SQLITE_MISUSE/)
             assert.equal(await release(), 0)
+            // The former database lost nothing: neither the expression nor a row that depends on it.
+            const db = await openDb(former)
+            try {
+                assert.deepEqual((await db.all("SELECT id FROM expression ORDER BY id")).map(row => row.id), [1, 2, 3, 4, 5, 6])
+                assert.deepEqual(await db.all("SELECT source_id, target_id FROM expressionlink ORDER BY source_id"), [{ source_id: 1, target_id: 2 }, { source_id: 2, target_id: 3 }])
+                assert.deepEqual(await db.all("PRAGMA quick_check"), [{ quick_check: "ok" }])
+            } finally {
+                await db.close()
+            }
         } finally {
             await stop(run)
         }

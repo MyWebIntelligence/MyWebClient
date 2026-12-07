@@ -205,8 +205,10 @@ for (const [label, claims] of Object.entries(otherRoles)) {
         const response = await app.request("/api/deleteExpression", { method: "POST", json: { id: [1, 2] }, headers: { ...bearer(signedWith(claims)), ...database } })
 
         assert.deepEqual(await answer(response), roleRefused)
-        // A deletion of the admin role, asked once the refusal is answered, runs after whatever
-        // the refused request could have queued on the connection of the database.
+        // A deletion of the admin role, asked once the refusal is answered. It answers after the
+        // COMMIT of its transaction, on a connection of its own: it runs after a write transaction
+        // the refused request would have opened first, which holds the write lock, but nothing
+        // orders it after one opened later.
         const barrier = await app.request("/api/deleteExpression", { method: "POST", json: { id: 6 }, headers: { ...(await authed(app)), ...database } })
         assert.equal(barrier.status, 200)
         await eventually(async () => assert.equal((await expressionIds(file)).includes(6), false))

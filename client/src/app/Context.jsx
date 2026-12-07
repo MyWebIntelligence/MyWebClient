@@ -340,6 +340,17 @@ export class ConfigContext extends Component {
     }
 
     /**
+     * Compte, sans rien supprimer, ce que la suppression d'expressions emporterait : le serveur
+     * répond au champ dryRun par son décompte. Aucun état ne change.
+     * @param {number|number[]} id - L'ID de l'expression, ou la liste des IDs.
+     * @returns {Promise<{deleted: number, taggedContentDeleted: number}>} Résolue avec le décompte
+     * du serveur : expressions trouvées et contenus taggés qu'elles portent.
+     */
+    countExpressionDeletion = id => {
+        return http.post(`/api/deleteExpression`, {id: id, dryRun: true}).then(res => res.data)
+    }
+
+    /**
      * Récupère l'expression précédente dans la liste triée et filtrée actuelle.
      * @param {number} id - L'ID de l'expression actuelle.
      * @param {number} landId - L'ID du "land" actuel.
@@ -767,6 +778,7 @@ export class ConfigContext extends Component {
             getDomain: this.getDomain,
             getExpression: this.getExpression,
             deleteExpression: this.deleteExpression,
+            countExpressionDeletion: this.countExpressionDeletion,
             getPrevExpression: this.getPrevExpression,
             getNextExpression: this.getNextExpression,
             setCurrentRelevance: this.setCurrentRelevance,

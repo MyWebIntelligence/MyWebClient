@@ -475,6 +475,18 @@ test('deleteExpression sends ids and raises loading flag', async () => {
     expect(console.log.mock.calls).toEqual([['Deleted expression(s) #3,4']])
 })
 
+test('countExpressionDeletion posts dry run and resolves counts', async () => {
+    http.post.mockImplementation(route({'/api/deleteExpression': () => reply({deleted: 2, taggedContentDeleted: 3})}))
+    const {context} = renderConfigContext()
+
+    await expect(context().countExpressionDeletion([3, 4])).resolves.toEqual({deleted: 2, taggedContentDeleted: 3})
+
+    expect(http.post.mock.calls).toEqual([['/api/deleteExpression', {id: [3, 4], dryRun: true}]])
+    // A count deletes nothing: no loading flag, nothing loaded again
+    expect(context().isLoadingExpressions).toBe(false)
+    expect(http.get).not.toHaveBeenCalled()
+})
+
 test('getReadable replaces readable of current expression', async () => {
     http.get.mockImplementation(route({...engine(), '/api/readable': () => reply('extracted text')}))
     const {context} = renderConfigContext()
@@ -775,6 +787,7 @@ test('every http operation returns a promise', async () => {
         getDomain: () => context().getDomain(3),
         getExpression: () => context().getExpression(7),
         deleteExpression: () => context().deleteExpression(7),
+        countExpressionDeletion: () => context().countExpressionDeletion(7),
         getPrevExpression: () => context().getPrevExpression(7, 1),
         getNextExpression: () => context().getNextExpression(7, 1),
         getReadable: () => context().getReadable(7),
@@ -797,7 +810,7 @@ test('every http operation returns a promise', async () => {
     expect(Object.keys(sending).sort()).toEqual([...REQUEST_FUNCTIONS].sort())
     expect(isPromise(sending)).toEqual(allTrue(sending))
     // One request each
-    expect(http.get.mock.calls.length + http.post.mock.calls.length).toBe(20)
+    expect(http.get.mock.calls.length + http.post.mock.calls.length).toBe(21)
 
     // Without a request to send, the promise is already resolved
     http.get.mockClear()

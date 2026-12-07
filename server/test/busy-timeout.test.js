@@ -95,15 +95,15 @@ test("POST /api/tagContent answers 503 while another process holds the write loc
 })
 
 // The other write routes, each with a well-formed body and the query of what it would change.
-// POST /api/tags and POST /api/deleteExpression are not among them: they answer true when their
-// writes fail, and POST /api/tags answers 503 when its first read fails (defects CLI-031 and
-// CLI-028, still open).
+// POST /api/tags is not among them: it answers true when its writes fail, and 503 when its first
+// read fails (defect CLI-031, still open).
 const writes = [
     ["/api/readable", { id: 3, content: "Rewritten text." }, "SELECT id, readable, readable_at FROM expression ORDER BY id"],
     ["/api/updateTag", { id: 1, name: "Renamed", color: "#00ff00" }, "SELECT id, name, color FROM tag ORDER BY id"],
     ["/api/updateTagContent", { contentId: 1, tagId: 3, text: "first excerpt" }, "SELECT id, tag_id, text FROM taggedcontent ORDER BY id"],
     ["/api/deleteTaggedContent", { id: 1 }, "SELECT id FROM taggedcontent ORDER BY id"],
-    ["/api/deleteMedia", { url: "https://site-b.example.invalid/img/one.png", expressionId: 1 }, "SELECT id FROM media ORDER BY id"]
+    ["/api/deleteMedia", { url: "https://site-b.example.invalid/img/one.png", expressionId: 1 }, "SELECT id FROM media ORDER BY id"],
+    ["/api/deleteExpression", { id: 1 }, "SELECT 'expression' AS name, id FROM expression UNION ALL SELECT 'media', id FROM media UNION ALL SELECT 'expressionlink', source_id || '>' || target_id FROM expressionlink UNION ALL SELECT 'taggedcontent', id FROM taggedcontent ORDER BY 1, 2"]
 ]
 
 const rowsOf = async (file, sql) => {

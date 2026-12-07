@@ -282,8 +282,9 @@ test("heldCount still counts a handle that closeAll has retired, until its reque
     await assert.rejects(query(held.db, "SELECT 1"), { code: "SQLITE_MISUSE" })
 })
 
-// Queues a statement on a handle without waiting for it, as POST /api/deleteExpression does before
-// it answers: `ended` is null until its callback has run, then holds its outcome and time.
+// Queues a statement on a handle without waiting for it, as a request that answers before its
+// statement has ended would: `ended` is null until its callback has run, then holds its outcome
+// and time.
 const queue = (db, sql) => {
     const statement = { ended: null }
     db.run(sql, (err) => { statement.ended = { outcome: err ? err.code : "ok", at: Date.now() } })

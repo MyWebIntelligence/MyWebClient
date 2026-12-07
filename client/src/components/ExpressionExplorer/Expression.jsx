@@ -85,15 +85,28 @@ function Expression(props) {
 
     /**
      * Gère la suppression de l'expression courante.
-     * Demande confirmation à l'utilisateur. Si confirmé, navigue vers l'expression suivante et
-     * appelle la fonction de suppression du contexte. Une fois l'une et l'autre abouties, succès
-     * ou échec, recharge le "land" et sa liste s'il est toujours affiché, puis rouvre l'expression
-     * alors ouverte, que la réponse du land ferme ; un échec est journalisé.
+     * Demande d'abord au serveur ce que la suppression emporterait, et l'écrit dans la
+     * confirmation ; un décompte en échec, ou illisible (null), est journalisé et annule le geste,
+     * comme un décompte reçu après que l'utilisateur a quitté cette expression. Si l'utilisateur
+     * confirme, navigue vers l'expression suivante et appelle la fonction de suppression du
+     * contexte. Une fois l'une et l'autre abouties, succès ou échec, recharge le "land" et sa liste
+     * s'il est toujours affiché, puis rouvre l'expression alors ouverte, que la réponse du land
+     * ferme ; un échec est journalisé.
      */
     const deleteExpression = useCallback(() => { // Enveloppé dans useCallback
-        if (window.confirm("Are you sure to delete expression?")) {
-            const expressionId = context.currentExpression.id
-            const landId = context.currentLand.id
+        const expressionId = context.currentExpression.id
+        const landId = context.currentLand.id
+        // Une exception levée dans le rappel du décompte, celle d'un décompte null comprise, suit le
+        // chemin d'un décompte en échec, le dernier catch
+        context.countExpressionDeletion(expressionId).then(counts => {
+            // Ni confirmation ni suppression si l'utilisateur a quitté cette expression entre-temps
+            if (context.shownExpressionId() !== expressionId) {
+                console.error(`Abandoned deleting expression #${expressionId}: the expression in view changed before its count answered`)
+                return
+            }
+            if (!window.confirm(`Are you sure to delete expression?\nThis deletes ${counts.deleted} expression(s) and ${counts.taggedContentDeleted} tagged content(s).`)) {
+                return
+            }
             // La suivante est demandée avant la suppression, qui retire la position d'où elle se lit
             const next = context.getNextExpression(expressionId, context.currentExpression.landId)
                 .catch(error => console.error(`Failed to open the expression after #${expressionId}`, error))
@@ -108,7 +121,7 @@ function Expression(props) {
                 return Promise.all([context.getLand(landId), context.getExpressions(landId)])
                     .then(_ => open !== null && open !== expressionId ? context.getExpression(open) : undefined)
             }).catch(error => console.error(`Failed to reload land #${landId}`, error))
-        }
+        }).catch(error => console.error(`Failed to count what deleting expression #${expressionId} removes`, error))
     }, [context]) // Ajout de context comme dépendance
 
     /**
