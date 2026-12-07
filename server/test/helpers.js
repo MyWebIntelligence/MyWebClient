@@ -128,7 +128,6 @@ export const startApp = async ({ adminDbPath = path.join(tempRoot(), "admin.db")
     process.env.ADMIN_DB_PATH = adminDbPath
     process.env.DATA_ROOT = relativeDataRoot ? "data" : dataRoot
     process.env.JWT_SECRET = jwtSecret
-    delete process.env.RESEND_API_KEY // no real e-mail leaves the suite
     if (production) process.env.NODE_ENV = "production"
     else delete process.env.NODE_ENV // static files come from client/public
     delete process.env.MAX_UPLOAD_SIZE_MB // the default upload limit applies

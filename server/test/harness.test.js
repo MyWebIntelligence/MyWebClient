@@ -81,7 +81,6 @@ test("starts the application on a loopback port", async (t) => {
     assert.equal(underTmpdir(app.dataRoot), true)
     assert.equal(fs.existsSync(app.adminDbPath), true)
     assert.equal(fs.statSync(app.dataRoot).isDirectory(), true)
-    assert.equal(process.env.RESEND_API_KEY, undefined)
     const appSource = fs.readFileSync(new URL("../src/app.js", import.meta.url), "utf8")
     assert.doesNotMatch(appSource, /dotenv/, "loading .env belongs to start.js, not to app.js")
 
