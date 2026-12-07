@@ -1,4 +1,4 @@
-// Fichier: client/src/components/App/App.js
+// Fichier: client/src/components/App/App.jsx
 // Description: Composant principal de l'application React.
 // Ce fichier définit la structure de base de l'application, y compris le routage,
 // la gestion de l'état d'authentification de l'utilisateur, et la mise en page principale.

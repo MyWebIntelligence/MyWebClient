@@ -73,7 +73,7 @@
     color: #0056b3;
 }
 
-/* Arbre des tags (TagTree.js) : listes imbriquées, une ligne par tag */
+/* Arbre des tags (TagTree.jsx) : listes imbriquées, une ligne par tag */
 .TagTree-list {
     list-style: none;
     margin: 0;

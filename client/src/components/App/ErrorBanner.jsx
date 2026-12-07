@@ -1,4 +1,4 @@
-// Fichier: client/src/components/App/ErrorBanner.js
+// Fichier: client/src/components/App/ErrorBanner.jsx
 // Description: Bandeau de la dernière requête en échec, que le contexte tient dans `lastError` :
 // son message et, quand le serveur en a rendu une, la référence de la ligne de son journal. Il se
 // ferme par un bouton ; l'échec suivant l'ouvre de nouveau.

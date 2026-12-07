@@ -1,4 +1,4 @@
-// Fichier: client/src/components/TagExplorer/TaggedContent.js
+// Fichier: client/src/components/TagExplorer/TaggedContent.jsx
 // Description: Composant React pour afficher et gérer le contenu qui a été tagué.
 // Peut afficher le contenu taggué pour une expression spécifique ou pour un "land" entier.
 // Permet de filtrer par tag, d'éditer le texte ou le tag d'un contenu taggué,

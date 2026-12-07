@@ -1,4 +1,4 @@
-// Fichier: client/src/app/Context.js
+// Fichier: client/src/app/Context.jsx
 // Description: Ce fichier définit le contexte React principal de l'application (ConfigContext).
 // Il gère l'état global de l'application frontend, y compris la connexion à la base de données,
 // les données des "lands", expressions, domaines, tags, et les interactions utilisateur associées.

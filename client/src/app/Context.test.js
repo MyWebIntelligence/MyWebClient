@@ -76,7 +76,7 @@ const acceptPosts = (...paths) => {
 beforeEach(() => {
     jest.resetAllMocks()
     localStorage.clear()
-    // Context.js logs every load; the test output keeps only the failures
+    // Context.jsx logs every load; the test output keeps only the failures
     jest.spyOn(console, 'log').mockImplementation(() => {})
     http.get.mockImplementation(route({}))
     http.post.mockImplementation(route({}))

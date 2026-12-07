@@ -1,4 +1,4 @@
-// Fichier: client/src/components/Domain/Domain.js
+// Fichier: client/src/components/Domain/Domain.jsx
 // Description: Composant React pour afficher les détails d'un "domaine" spécifique.
 // Un domaine semble être une entité contenant des expressions et des métadonnées.
 // Ce composant utilise le Contexte (ConfigContext) pour accéder aux données du domaine courant

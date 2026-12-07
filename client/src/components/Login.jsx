@@ -1,4 +1,4 @@
-// Fichier: client/src/components/Login.js
+// Fichier: client/src/components/Login.jsx
 // Description: Composant React pour la fonctionnalité de connexion des utilisateurs.
 // Affiche un formulaire permettant à l'utilisateur de saisir son identifiant (ou email) et son mot de passe.
 // Gère l'état du formulaire, l'appel à l'API d'authentification et l'affichage des messages d'erreur.

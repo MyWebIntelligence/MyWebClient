@@ -1,4 +1,4 @@
-// Fichier: client/src/components/TagExplorer/TagExplorer.js
+// Fichier: client/src/components/TagExplorer/TagExplorer.jsx
 // Description: Composant React pour afficher et gérer une hiérarchie de tags.
 // L'arbre est rendu par TagTree (listes imbriquées, glisser-déposer HTML5) : le tri, l'ajout,
 // la suppression et la modification des tags (nom, couleur) passent chacun par une opération

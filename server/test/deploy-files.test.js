@@ -187,6 +187,18 @@ test("the development file has the servers listen on every interface of the cont
     assert.equal(service("docker-compose.yml").environment.HOST, "0.0.0.0")
 })
 
+test("the development file keeps the packages of the container, those of the interface included, on named volumes", () => {
+    // The file mounts the working tree on /app: without volumes of their own, the container would
+    // run the packages installed on the host, whose native bindings are built for another system.
+    const compose = readCompose("docker-compose.yml")
+    const { volumes } = compose.services.mywebclient
+    for (const target of ["/app/node_modules", "/app/client/node_modules"]) {
+        const mounted = volumes.filter(volume => volume.endsWith(`:${target}`))
+        assert.equal(mounted.length, 1, target)
+        assert.ok(Object.hasOwn(compose.volumes, mounted[0].split(":")[0]), `${mounted[0]} is not a named volume`)
+    }
+})
+
 test("both compose files publish the port that start.js listens on by default", () => {
     for (const file of composeFiles) {
         // The published port of the server is set by MWI_SERVER_PORT; its target is in the container.

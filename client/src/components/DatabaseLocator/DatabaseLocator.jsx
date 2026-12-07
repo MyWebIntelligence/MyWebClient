@@ -1,4 +1,4 @@
-// Fichier: client/src/components/DatabaseLocator/DatabaseLocator.js
+// Fichier: client/src/components/DatabaseLocator/DatabaseLocator.jsx
 // Description: Composant React permettant à l'utilisateur de spécifier le chemin
 // vers le fichier de base de données SQLite et d'afficher l'état de la connexion.
 // Utilise le Contexte (ConfigContext) pour mettre à jour le chemin de la base de données

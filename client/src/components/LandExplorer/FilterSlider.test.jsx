@@ -1,4 +1,4 @@
-// Fichier: client/src/components/LandExplorer/FilterSlider.test.js
+// Fichier: client/src/components/LandExplorer/FilterSlider.test.jsx
 // Description: Tests du curseur de filtre, rendu seul : libellé, valeur affichée et bornes du
 // contrôle telles que le composant les reçoit.
 

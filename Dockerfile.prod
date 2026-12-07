@@ -8,12 +8,14 @@ COPY package.json yarn.lock ./
 COPY client/package.json client/yarn.lock client/
 RUN yarn --cwd client install --frozen-lockfile
 
+COPY client/index.html client/vite.config.mjs client/
 COPY client/public client/public
 COPY client/src client/src
 COPY server/src server/src
 
-# Option OpenSSL que webpack 4 demande sous Node.js 17 et au-delà. Aucun script d'amorçage en
-# ligne dans index.html : la politique de contenu du serveur le bloquerait.
+# L'option OpenSSL et INLINE_RUNTIME_CHUNK sont des restes du build par webpack 4, sans effet sur
+# celui de Vite, qui ne met aucun script d'amorçage en ligne dans index.html (la politique de
+# contenu du serveur le bloquerait).
 RUN NODE_OPTIONS=--openssl-legacy-provider INLINE_RUNTIME_CHUNK=false yarn --cwd client build
 # Les dépendances du serveur, sans celles du développement (nodemon, concurrently). Après le
 # build : le postinstall de package.json (cd client && yarn install) ne peut plus rien ôter à

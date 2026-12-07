@@ -1,4 +1,4 @@
-// Fichier: client/src/components/ExpressionExplorer/ExpressionExplorer.js
+// Fichier: client/src/components/ExpressionExplorer/ExpressionExplorer.jsx
 // Description: Composant React principal pour l'exploration des "expressions".
 // Affiche une liste paginée et triable d'expressions pour le "land" actuellement sélectionné.
 // Permet la sélection multiple, la suppression d'expressions, et la navigation entre les pages.

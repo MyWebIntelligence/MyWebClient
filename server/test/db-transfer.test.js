@@ -21,7 +21,10 @@ let token // of an admin account
 const roleRefused = { status: 403, body: { error: "Accès réservé au rôle admin" } }
 
 before(async () => {
-    app = await startApp()
+    // In production, as in the image: the search for a static file of the path comes before every
+    // route, and the page of the interface is sent from client/build, the waits that two tests
+    // below hold. Outside production nothing comes between a request and its route.
+    app = await startApp({ production: true })
     token = await login(app, await seedUser(app, { role: "admin" }))
 })
 

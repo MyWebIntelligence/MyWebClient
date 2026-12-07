@@ -1,4 +1,4 @@
-// Fichier: client/src/components/LandExplorer/LandExplorer.js
+// Fichier: client/src/components/LandExplorer/LandExplorer.jsx
 // Description: Composant React pour l'exploration des "lands".
 // Un "land" semble être une collection de données ou un périmètre d'analyse.
 // Ce composant permet à l'utilisateur de sélectionner un "land" dans une liste déroulante,

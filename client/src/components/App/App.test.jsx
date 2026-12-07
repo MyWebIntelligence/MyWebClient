@@ -1,4 +1,4 @@
-// Fichier: client/src/components/App/App.test.js
+// Fichier: client/src/components/App/App.test.jsx
 // Description: Tests de caractérisation de l'application montée en entier : routage selon le
 // jeton, rendu de l'application principale et déconnexion. La vérification du jeton (fetch) et
 // le client HTTP partagé (http.js) sont simulés ; les minuteurs simulés tiennent l'attente de

@@ -1,4 +1,4 @@
-// Fichier: client/src/components/App/ErrorBanner.test.js
+// Fichier: client/src/components/App/ErrorBanner.test.jsx
 // Description: Tests du bandeau qui affiche la dernière requête en échec, rendu sous un contexte
 // simulé : message, référence de la ligne du journal du serveur, fermeture. Le dernier test monte
 // le vrai ConfigContext et le vrai client HTTP, dont seul l'adaptateur est remplacé : aucune

@@ -3,11 +3,14 @@
 # name. Docker reads the rules in order and the last one that matches a file wins.
 *
 
-# The build inputs: the manifests and lockfiles, then the sources of the interface and the server
+# The build inputs: the manifests and lockfiles, the page and the configuration of the build of the
+# interface, then the sources of the interface and the server
 !package.json
 !yarn.lock
 !client/package.json
 !client/yarn.lock
+!client/index.html
+!client/vite.config.mjs
 !client/public
 !client/src
 !server/src

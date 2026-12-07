@@ -1,4 +1,4 @@
-// Fichier: client/src/testUtils.js
+// Fichier: client/src/testUtils.jsx
 // Description: Outils communs des tests de l'interface : contexte simulé et rendu d'un composant
 // sous ce contexte, rendu du vrai ConfigContext avec accès à sa valeur courante, réponses HTTP
 // scriptées pour le client simulé, vidage de la file des promesses.

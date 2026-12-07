@@ -1,4 +1,4 @@
-// Fichier: client/src/components/ExpressionExplorer/Expression.test.js
+// Fichier: client/src/components/ExpressionExplorer/Expression.test.jsx
 // Description: Tests de caractérisation de la fiche d'une expression, rendue sous un contexte
 // simulé : affichage, sélection et étiquetage d'un extrait, raccourcis clavier, extraction et
 // sauvegarde du texte lisible. jsdom ne fournit pas window.getSelection : les tests du mode

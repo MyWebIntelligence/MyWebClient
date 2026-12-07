@@ -6,7 +6,7 @@ import * as marked from 'marked'
 import {flushPromises} from './testUtils'
 
 test('marked parses markdown', () => {
-    // Expression.js imports the module this way and renders the readable text through marked.parse
+    // Expression.jsx imports the module this way and renders the readable text through marked.parse
     expect(marked.parse('Some *text*')).toBe('<p>Some <em>text</em></p>\n')
 })
 

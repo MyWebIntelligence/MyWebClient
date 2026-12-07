@@ -111,8 +111,9 @@ export const createEngineDb = async (directory = tempRoot()) => {
  * from the working directory of the server; an absolute path by default.
  * @param {number} [options.authRateLimitMax] - Logins allowed per minute and per address. The
  * default is far above what a test file sends: every login of the suite comes from 127.0.0.1.
- * @param {boolean} [options.production] - NODE_ENV set to "production": the static files come
- * from client/build; NODE_ENV is unset by default, and they come from client/public.
+ * @param {boolean} [options.production] - NODE_ENV set to "production": the static files and the
+ * pages of the interface come from client/build; NODE_ENV is unset by default, and the server
+ * sends neither, the development server of Vite serving the interface.
  * @returns {Promise<object>} url, root (temporary directory), adminDbPath, dataRoot (absolute in
  * either case), jwtSecret, request(route, options) and stop(). request() is fetch() on the
  * application, bounded to 5 s; the `json` option sends a JSON body, and a `signal` option
@@ -129,7 +130,7 @@ export const startApp = async ({ adminDbPath = path.join(tempRoot(), "admin.db")
     process.env.DATA_ROOT = relativeDataRoot ? "data" : dataRoot
     process.env.JWT_SECRET = jwtSecret
     if (production) process.env.NODE_ENV = "production"
-    else delete process.env.NODE_ENV // static files come from client/public
+    else delete process.env.NODE_ENV // no static file and no page of the interface
     delete process.env.MAX_UPLOAD_SIZE_MB // the default upload limit applies
     delete process.env.DB_BUSY_TIMEOUT_MS // the default wait on a locked database applies
     process.env.AUTH_RATE_LIMIT_MAX = String(authRateLimitMax)

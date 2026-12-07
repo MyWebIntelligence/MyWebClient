@@ -1,4 +1,4 @@
-// Fichier: client/src/components/TagExplorer/TagExplorer.test.js
+// Fichier: client/src/components/TagExplorer/TagExplorer.test.jsx
 // Description: Tests de l'arbre des tags rendu sous un contexte simulé : ajout, renommage,
 // déplacement, suppression d'un tag après une confirmation chiffrée, couleur envoyée dans une copie
 // du tag ; chaque changement de l'arbre part au contexte en entier. jsdom n'a pas de canevas, dont

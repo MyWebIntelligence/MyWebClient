@@ -13,7 +13,10 @@ import { authed, createEngineDb, eventually, holdLock, openDb, startApp } from "
 
 let app
 
-before(async () => { app = await startApp() })
+// In production, as in the image: the search for a static file of the path comes before every
+// route, the wait that "a request whose client has left before its route runs" holds. Outside
+// production nothing comes between a request and its route.
+before(async () => { app = await startApp({ production: true }) })
 after(() => app.stop())
 
 // The token of an admin account and the header that names the database.
@@ -248,12 +251,13 @@ test("requests whose client leaves while they hold the handle give it back", { t
 
     // The write lock of another process: the update waits for it, a read goes on.
     const release = await holdLock(t, file)
-    // Two requests in one block: the answer to the second one waits for the first one. Under
-    // Node 20 that answer never hears that the client has left; only the connection does.
-    const socket = await writeAtOnce(
-        requestText("POST", "/api/updateTag", headers, { id: 1, name: "Renamed", color: "#00ff00" }),
-        requestText("GET", "/api/lands", headers)
-    )
+    // Two requests on one connection, the second one written once the first one waits for the
+    // lock, whatever comes before the routes: the answer to the second one waits for the first
+    // one. Under Node 20 that answer never hears that the client has left; only the connection
+    // does.
+    const socket = await writeAtOnce(requestText("POST", "/api/updateTag", headers, { id: 1, name: "Renamed", color: "#00ff00" }))
+    await eventually(() => assert.equal(writes.mock.calls.some(call => call.this === handle && isTagUpdate(call.arguments[0])), true), { timeout: 5000 })
+    socket.write(requestText("GET", "/api/lands", headers))
     // Both requests hold the handle: the update waits for the lock, the lands have been read.
     await eventually(() => {
         assert.equal(writes.mock.calls.some(call => call.this === handle && isTagUpdate(call.arguments[0])), true)

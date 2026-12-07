@@ -1,19 +1,18 @@
 // File: server/test/routing.test.js
 // Characterization of the routing: the token guard on the 18 routes of the data router, a request
-// that names no database, /api/connect, and the two fallbacks that sit outside the routes. Each
-// test freezes what the server answers today, defects included, and a test that freezes a defect
-// names its finding.
+// that names no database, /api/connect, and what the server answers outside the routes: a 404 in
+// JSON under the API prefix and, outside production, no page of the interface. Each test freezes
+// what the server answers today, defects included, and a test that freezes a defect names its
+// finding.
 
 import test, { before, after } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
 import jwt from "jsonwebtoken"
 import sqlite from "sqlite3"
 import { authed, createEngineDb, openDb, startApp } from "./helpers.js"
 
-const indexHtml = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "client", "public", "index.html")
 const noDatabase = { error: "Aucune base désignée : en-tête X-MWI-Database absent" }
 const unknownRoute = { error: "Route d'API inconnue" }
 
@@ -249,21 +248,23 @@ test("answers 404 in JSON on an unknown path under the API prefix, whatever the 
     }
 })
 
-test("serves client/public/index.html on a path outside the API", async () => {
-    // A path that only starts with the letters of the prefix is outside the API.
-    for (const route of ["/reset-password", "/apidocs"]) {
-        const response = await app.request(route)
-        assert.equal(response.status, 200, route)
-        assert.equal(await response.text(), fs.readFileSync(indexHtml, "utf8"), route)
-    }
+test("GET /login answers 404 outside production", async () => {
+    // The development server of Vite serves the interface and relays /api to this server, which
+    // sends no page of its own outside production: neither the template nor a built page.
+    // static.test.js checks the pages of the interface in production. Nor is it the answer of the
+    // fallback of production without a build, a 404 too.
+    const response = await app.request("/login")
+    assert.equal(response.status, 404)
+    assert.doesNotMatch(await response.text(), /<div id="root">|Interface non construite/)
 })
 
-test("serves a file of client/public as it is, outside production", async () => {
-    // express.static answers it; the fallback would send index.html instead. In production,
-    // static.test.js checks that client/public is never served.
-    const manifest = path.join(path.dirname(indexHtml), "manifest.json")
+test("GET /manifest.json answers 404 outside production", async (t) => {
+    // No static file either, from client/public or client/build: in production, static.test.js
+    // checks that they come from client/build.
+    const stats = t.mock.method(fs, "stat")
     const response = await app.request("/manifest.json")
-    assert.equal(response.status, 200)
-    assert.match(response.headers.get("content-type"), /^application\/json/)
-    assert.equal(await response.text(), fs.readFileSync(manifest, "utf8"))
+    assert.equal(response.status, 404)
+    await response.arrayBuffer()
+    // Not even looked for, with or without a build: a 404 alone does not tell
+    assert.deepEqual(stats.mock.calls.map(call => String(call.arguments[0])).filter(file => file.endsWith("manifest.json")), [])
 })

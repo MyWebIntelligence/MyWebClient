@@ -1,4 +1,4 @@
-// Fichier: client/src/components/ExpressionExplorer/Expression.js
+// Fichier: client/src/components/ExpressionExplorer/Expression.jsx
 // Description: Composant React pour afficher et interagir avec une "expression" individuelle.
 // Une expression semble être l'unité de contenu principale, avec un titre, une description,
 // une URL, un contenu "lisible" (markdown), des médias associés (images), et des tags.

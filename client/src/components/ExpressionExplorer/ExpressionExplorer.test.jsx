@@ -1,4 +1,4 @@
-// Fichier: client/src/components/ExpressionExplorer/ExpressionExplorer.test.js
+// Fichier: client/src/components/ExpressionExplorer/ExpressionExplorer.test.jsx
 // Description: Tests de caractérisation de la liste des expressions, rendue sous un contexte
 // simulé : affichage, tri, pagination, suppression de la sélection et raccourcis clavier.
 // Les derniers tests montent le vrai ConfigContext autour de la liste et de la fiche, le client

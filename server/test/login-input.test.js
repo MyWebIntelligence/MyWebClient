@@ -38,11 +38,12 @@ const login = async (body) => {
     return { status: response.status, body: await response.json() }
 }
 
-// The server still answers, and its process has not exited.
+// The server still answers, and its process has not exited. A route of the application answers:
+// outside production the server sends no page.
 const assertUp = async () => {
     assert.equal(server.child.exitCode, null, `the server has exited: ${server.stderr}`)
-    const response = await request("/")
-    assert.equal(response.status, 200)
+    const response = await request("/api/auth/me")
+    assert.equal(response.status, 401)
     await response.arrayBuffer()
 }
 

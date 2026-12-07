@@ -2,8 +2,8 @@
 // Description: Construit l'application Express du serveur backend, sans la mettre à l'écoute.
 // Ce fichier configure les middlewares (en-têtes de sécurité, limite de débit du login, analyse du
 // corps des requêtes), définit les routes API pour l'authentification, l'accès aux données et le
-// transfert de bases (upload/download), et sert les fichiers statiques de l'application client
-// React.
+// transfert de bases (upload/download), et sert en production l'application client React
+// construite.
 // Il ne charge pas le fichier .env et n'ouvre aucun port : le point d'entrée start.js s'en charge,
 // et les tests montent l'application exportée sur un port local.
 
@@ -48,14 +48,13 @@ app.use(express.urlencoded({ extended: true })) // Pour analyser les corps de re
 // Montage des routes d'authentification sous le préfixe /api/auth
 app.use('/api/auth', authRoutes)
 
-// Middleware pour servir les fichiers statiques de l'application client React.
-// En développement, cela pointe vers le dossier `public` du client.
-// En production, cela devrait pointer vers le dossier `build` du client après la compilation.
-const clientPath = process.env.NODE_ENV === 'production'
-    ? path.join(__dirname, '..', '..', 'client', 'build')
-    : path.join(__dirname, '..', '..', 'client', 'public');
+// Middleware pour servir les fichiers statiques de l'application client React, en production
+// seulement : le dossier `build` du client, que produit le build de l'interface. Hors production,
+// le serveur de développement de Vite sert l'interface et relaie /api vers ce serveur.
+const production = process.env.NODE_ENV === 'production'
+const clientPath = path.join(__dirname, '..', '..', 'client', 'build')
 
-app.use(express.static(clientPath));
+if (production) app.use(express.static(clientPath));
 
 // Définition des routes API pour les données principales, déléguées à DataQueries.js
 // Chaque route loggue l'action et appelle la fonction correspondante dans DataQueries.
@@ -743,8 +742,8 @@ app.get('/api/db/download', requireAuth, requireRole('admin'), (req, res, next) 
         return sendSnapshot(req, res, realPath, filename).catch(next)
     }
 
-    // La route n'arrive ici qu'après la recherche d'un fichier statique : le client a pu partir
-    // entre-temps, et la fermeture de sa connexion, qui rend la place, ne viendrait plus
+    // En production, la route n'arrive ici qu'après la recherche d'un fichier statique : le client
+    // a pu partir entre-temps, et la fermeture de sa connexion, qui rend la place, ne viendrait plus
     const { socket } = req
     if (socket.destroyed) {
         return
@@ -784,10 +783,10 @@ app.get('/api/db/download', requireAuth, requireRole('admin'), (req, res, next) 
 // ============================================
 
 // Gestion des routes client React : pour toutes les autres requêtes GET non-API, renvoyer index.html
-// Cela permet à React Router de gérer la navigation côté client. C'est celui du dossier statique,
-// client/build en production : sans build, la page répond 404, jamais par le gabarit brut de
-// client/public, que seul un build complète.
-app.get('*', (req, res, next) => {
+// Cela permet à React Router de gérer la navigation côté client. En production seulement, comme
+// le statique : celui de client/build ; sans build, la page répond 404, jamais par le gabarit
+// client/index.html, que seul un build complète. Hors production, aucune page : 404.
+if (production) app.get('*', (req, res, next) => {
     // Le préfixe d'API, dans toute casse : Express route /API/lands comme /api/lands
     if (/^\/api(\/|$)/i.test(req.path)) {
         return next()

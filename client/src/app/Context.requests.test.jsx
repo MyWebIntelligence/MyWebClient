@@ -1,4 +1,4 @@
-// Fichier: client/src/app/Context.requests.test.js
+// Fichier: client/src/app/Context.requests.test.jsx
 // Description: Tests des requêtes que ConfigContext adresse au serveur. Le client HTTP partagé
 // (http.js) est simulé : chaque requête reçoit la réponse de sa route, et les appels se relisent.
 
@@ -55,7 +55,7 @@ const mount = () => {
 beforeEach(() => {
     jest.resetAllMocks()
     localStorage.clear()
-    // Context.js logs every load; the test output keeps only the failures
+    // Context.jsx logs every load; the test output keeps only the failures
     jest.spyOn(console, 'log').mockImplementation(() => {})
     http.get.mockImplementation(route({}))
     http.post.mockImplementation(route({}))

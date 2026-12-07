@@ -1,4 +1,4 @@
-// Fichier: client/src/index.js
+// Fichier: client/src/index.jsx
 // Description: Point d'entrée principal de l'application React.
 // Ce fichier est responsable du rendu du composant racine <App /> dans le DOM.
 

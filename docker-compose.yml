@@ -21,7 +21,10 @@ services:
       MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-1100}
     volumes:
       - .:/app
+      # The packages installed in the image, root and interface, over those of the working tree,
+      # whose native bindings are built for the system of the host
       - node_modules:/app/node_modules
+      - client_node_modules:/app/client/node_modules
       # The accounts of development, apart from those of the production image, which runs under
       # another user
       - mywebclient_state_dev:/state
@@ -30,4 +33,5 @@ services:
 
 volumes:
   node_modules:
+  client_node_modules:
   mywebclient_state_dev:

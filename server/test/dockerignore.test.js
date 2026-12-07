@@ -41,5 +41,5 @@ test(".dockerignore denies everything and re-includes only the build inputs", ()
     const broughtBack = rules.filter(rule => rule.startsWith("!")).map(rule => rule.slice(1))
     // Nothing else: the documented example of the .env file stays out like the rest.
     assert.deepEqual([...broughtBack].sort(), [...copiedFromContext()].sort())
-    assert.deepEqual([...broughtBack].sort(), ["client/package.json", "client/public", "client/src", "client/yarn.lock", "package.json", "server/src", "yarn.lock"])
+    assert.deepEqual([...broughtBack].sort(), ["client/index.html", "client/package.json", "client/public", "client/src", "client/vite.config.mjs", "client/yarn.lock", "package.json", "server/src", "yarn.lock"])
 })

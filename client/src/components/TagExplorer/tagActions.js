@@ -1,5 +1,5 @@
 // Fichier: client/src/components/TagExplorer/tagActions.js
-// Description: Fonctions de l'arbre des tags indépendantes de son rendu (TagTree.js) :
+// Description: Fonctions de l'arbre des tags indépendantes de son rendu (TagTree.jsx) :
 // décompte des contenus tagués d'un tag et de ses descendants, message de confirmation de sa
 // suppression, enchaînement de la suppression, copie colorée d'un tag.
 

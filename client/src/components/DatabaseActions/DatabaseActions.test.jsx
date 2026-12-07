@@ -1,4 +1,4 @@
-// Fichier: client/src/components/DatabaseActions/DatabaseActions.test.js
+// Fichier: client/src/components/DatabaseActions/DatabaseActions.test.jsx
 // Description: Tests de l'envoi et du téléchargement d'une base, rendus sous un contexte simulé,
 // le client HTTP simulé : nom du fichier téléchargé, lu dans l'en-tête Content-Disposition, et
 // message d'erreur du serveur affiché quand l'envoi ou le téléchargement échoue.

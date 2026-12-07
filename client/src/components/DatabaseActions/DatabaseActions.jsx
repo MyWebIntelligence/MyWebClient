@@ -1,4 +1,4 @@
-// Fichier: client/src/components/DatabaseActions/DatabaseActions.js
+// Fichier: client/src/components/DatabaseActions/DatabaseActions.jsx
 // Description: Composant React pour gérer l'upload et le download de bases de données SQLite.
 // Permet aux utilisateurs authentifiés d'uploader des fichiers .db/.sqlite vers le serveur
 // et de télécharger la base de données actuellement active.

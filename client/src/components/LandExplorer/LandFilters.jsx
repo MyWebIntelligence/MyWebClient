@@ -1,4 +1,4 @@
-// Fichier: client/src/components/LandExplorer/LandFilters.js
+// Fichier: client/src/components/LandExplorer/LandFilters.jsx
 // Description: Composant React qui affiche les contrôles de filtrage pour un "land".
 // Permet à l'utilisateur de définir la pertinence minimale et la profondeur maximale
 // pour les expressions affichées dans le "land" courant.

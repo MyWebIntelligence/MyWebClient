@@ -1,4 +1,4 @@
-// Fichier: client/src/components/TagExplorer/TagTree.js
+// Fichier: client/src/components/TagExplorer/TagTree.jsx
 // Description: Arbre des tags en listes imbriquées, sans bibliothèque d'arbre : une ligne par tag,
 // avec son nom éditable et ses boutons (ajouter un tag dedans, le supprimer, choisir sa couleur),
 // et un bouton qui ouvre ou ferme un tag qui a des enfants. Le composant ne garde aucune donnée :

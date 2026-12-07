@@ -1,4 +1,4 @@
-// Fichier: client/src/components/LandExplorer/LandFilters.test.js
+// Fichier: client/src/components/LandExplorer/LandFilters.test.jsx
 // Description: Tests de caractérisation des filtres d'un land, rendus sous un contexte simulé :
 // bornes et valeurs des curseurs, et fonctions du contexte appelées après la temporisation.
 // Un test qui fige un défaut porte l'identifiant du constat.

@@ -1,4 +1,4 @@
-// Fichier: client/src/components/LandExplorer/FilterSlider.js
+// Fichier: client/src/components/LandExplorer/FilterSlider.jsx
 // Description: Composant React réutilisable affichant un curseur (slider)
 // pour filtrer des données numériques (ex: pertinence, profondeur).
 // Il prend en entrée les valeurs min/max, une valeur par défaut, un label,

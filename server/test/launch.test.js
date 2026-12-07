@@ -130,8 +130,10 @@ after(async () => {
 })
 
 test("starts with plain node from a foreign working directory", async () => {
-    const response = await request("/")
-    assert.equal(response.status, 200)
+    // A route of the application answers: outside production the server sends no page.
+    const response = await request("/api/auth/me")
+    assert.equal(response.status, 401)
+    await response.arrayBuffer()
     assert.equal(jwtSecret.length, 32, "the JWT_SECRET of the .env file is not at the lower bound")
     assert.match(server.stdout, new RegExp(`Listening on port ${port}`))
     assert.equal(server.child.exitCode, null, "the server has exited")
@@ -150,8 +152,8 @@ test("starts many servers at once on PORT=0, each answering on the port it print
         const ports = await Promise.all(runs.map(listening))
         assert.equal(new Set(ports).size, runs.length, `ports ${ports.join(" ")}`)
         for (const at of ports) {
-            const response = await request("/", {}, at)
-            assert.equal(response.status, 200, `port ${at}`)
+            const response = await request("/api/auth/me", {}, at)
+            assert.equal(response.status, 401, `port ${at}`)
             await response.arrayBuffer()
         }
         for (const run of runs) run.child.kill("SIGTERM")
@@ -761,9 +763,10 @@ test("ends a connection its client keeps open once answered after SIGTERM, then 
 
 test("keeps an idle connection open while it answers another, then answers on it again, when no signal came", async () => {
     // On the server of this file, in service: connection A is answered and stays idle while
-    // connection B is answered; the second request of A then goes on the same socket.
-    const get = (conn, close) => conn.socket.write(["GET / HTTP/1.1", `Host: 127.0.0.1:${port}`, ...(close ? ["Connection: close"] : []), "", ""].join("\r\n"))
-    const answered = (conn) => conn.text.match(/HTTP\/1\.1 200 /g)?.length ?? 0
+    // connection B is answered; the second request of A then goes on the same socket. A route of
+    // the application answers, without a token: outside production the server sends no page.
+    const get = (conn, close) => conn.socket.write(["GET /api/auth/me HTTP/1.1", `Host: 127.0.0.1:${port}`, ...(close ? ["Connection: close"] : []), "", ""].join("\r\n"))
+    const answered = (conn) => conn.text.match(/HTTP\/1\.1 401 /g)?.length ?? 0
     const a = await rawConnection(port)
     const b = await rawConnection(port)
     try {

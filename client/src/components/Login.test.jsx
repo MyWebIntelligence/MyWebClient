@@ -1,4 +1,4 @@
-// Fichier: client/src/components/Login.test.js
+// Fichier: client/src/components/Login.test.jsx
 // Description: Tests du formulaire de connexion. Le formulaire est rendu seul : aucune requête
 // ne part, la soumission n'étant pas déclenchée.
 

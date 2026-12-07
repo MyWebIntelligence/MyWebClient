@@ -1,4 +1,4 @@
-// Fichier: client/src/components/TagExplorer/TagTree.test.js
+// Fichier: client/src/components/TagExplorer/TagTree.test.jsx
 // Description: Tests de l'arbre des tags rendu seul : liste imbriquée, ouverture et fermeture d'un
 // tag, et chaque geste remonté à sa fonction de rappel avec le chemin d'index du tag et le tag.
 // Le composant ne garde aucune donnée : il rend l'arbre qu'il reçoit. Le glisser-déposer se
