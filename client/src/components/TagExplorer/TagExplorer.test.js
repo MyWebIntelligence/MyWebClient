@@ -1,12 +1,12 @@
 // Fichier: client/src/components/TagExplorer/TagExplorer.test.js
-// Description: Tests de l'arbre des tags rendu sous un contexte simulé : suppression d'un tag
-// après une confirmation chiffrée, couleur envoyée dans une copie du tag. react-sortable-tree ne
-// rend ses lignes que dans un conteneur qui a une taille, que jsdom ne calcule pas : les tests en
-// donnent une à tout élément. jsdom n'a pas non plus de canevas, dont le sélecteur de couleur se
-// passe. Le glisser-déposer reste à contrôler dans un navigateur.
+// Description: Tests de l'arbre des tags rendu sous un contexte simulé : ajout, renommage,
+// déplacement, suppression d'un tag après une confirmation chiffrée, couleur envoyée dans une copie
+// du tag ; chaque changement de l'arbre part au contexte en entier. jsdom n'a pas de canevas, dont
+// le sélecteur de couleur se passe. Le glisser-déposer se simule par ses événements ; le geste réel
+// reste à contrôler dans un navigateur.
 
 import React from 'react'
-import {act, fireEvent, wait} from '@testing-library/react'
+import {act, createEvent, fireEvent, wait} from '@testing-library/react'
 import TagExplorer from './TagExplorer'
 import {flushPromises, renderWithContext} from '../../testUtils'
 
@@ -19,15 +19,12 @@ const TAGS = [
 // Two contents under Actors, one of them through Institutions, one under Themes
 const CONTENTS = [{id: 11, tag_id: 1}, {id: 12, tag_id: 2}, {id: 13, tag_id: 4}]
 
-const sizes = ['offsetHeight', 'offsetWidth'].map(name => [name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)])
 const getContext = HTMLCanvasElement.prototype.getContext
 beforeAll(() => {
-    sizes.forEach(([name]) => Object.defineProperty(HTMLElement.prototype, name, {configurable: true, get: () => 500}))
     // No 2D context: the checkerboard of the color picker is then left out
     HTMLCanvasElement.prototype.getContext = () => null
 })
 afterAll(() => {
-    sizes.forEach(([name, descriptor]) => Object.defineProperty(HTMLElement.prototype, name, descriptor))
     HTMLCanvasElement.prototype.getContext = getContext
 })
 
@@ -47,6 +44,94 @@ const render = () => renderWithContext(<TagExplorer/>, {
 // The control of a row, by its icon, in the order of the rows: Actors, Institutions, Themes
 const controls = (container, icon) => [...container.querySelectorAll(`.TagExplorer-nodeControl .${icon}`)]
     .map(i => i.closest('button'))
+// The ids of a saved tree, each root with the ids of its children
+const shape = tags => tags.map(tag => [tag.id, tag.children.map(child => child.id)])
+// Starts a drag on the handle of a row; jsdom has no DataTransfer, the event carries what the
+// tree uses of it
+const startDrag = handle => {
+    const event = createEvent.dragStart(handle)
+    Object.defineProperty(event, 'dataTransfer', {value: {setData: jest.fn(), setDragImage: jest.fn()}})
+    fireEvent(handle, event)
+}
+
+test('add root tag saves tree with new tag', async () => {
+    const {getByText, context} = render()
+
+    fireEvent.click(getByText('Add new'))
+
+    expect(context().setTags.mock.calls).toEqual([[[...TAGS, {name: 'New tag', color: '#007bff', children: []}]]])
+    await act(async () => {
+        await flushPromises()
+    })
+})
+
+test('rename saves once on blur', async () => {
+    const {container, context} = render()
+    const field = container.querySelectorAll('.TagTree-name')[1]
+
+    fireEvent.change(field, {target: {value: 'Institution'}})
+    fireEvent.change(field, {target: {value: 'Institutions publiques'}})
+    // Each key stays in the tree on screen; nothing is saved while typing
+    expect(field.value).toBe('Institutions publiques')
+    expect(context().setTags).not.toHaveBeenCalled()
+
+    fireEvent.blur(field)
+
+    expect(context().setTags.mock.calls.map(([tags]) => tags.map(tag => [tag.name, tag.children.map(child => child.name)])))
+        .toEqual([[['Actors', ['Institutions publiques']], ['Themes', []]]])
+    await act(async () => {
+        await flushPromises()
+    })
+})
+
+test('move saves reordered tree', async () => {
+    const {container, context} = render()
+    const handles = container.querySelectorAll('.TagTree-handle')
+    // The first gap of the page is the one before Actors
+    const before = container.querySelector('.TagTree-gap')
+
+    startDrag(handles[2])
+    fireEvent.dragOver(before)
+    fireEvent.drop(before)
+
+    // Themes comes first; Actors keeps its child
+    expect(context().setTags.mock.calls.map(([tags]) => shape(tags))).toEqual([[[4, []], [1, [2]]]])
+    await act(async () => {
+        await flushPromises()
+    })
+})
+
+test('add child and toggle send the whole tree', async () => {
+    const {container, getByLabelText, context} = render()
+
+    // The plus button of Themes adds a tag under it, which opens; the button of Actors closes it
+    fireEvent.click(controls(container, 'fa-plus-circle')[2])
+    fireEvent.click(getByLabelText('Collapse'))
+
+    const [added, toggled] = context().setTags.mock.calls.map(([tags]) => tags)
+    expect(shape(added)).toEqual([[1, [2]], [4, [undefined]]])
+    expect(added[1].children[0]).toEqual({name: 'New tag', color: '#007bff', children: []})
+    expect(added.map(tag => tag.expanded === true)).toEqual([true, true])
+    expect(shape(toggled)).toEqual([[1, [2]], [4, []]])
+    expect(toggled.map(tag => tag.expanded === true)).toEqual([false, false])
+    await act(async () => {
+        await flushPromises()
+    })
+})
+
+test('remove goes through count confirmation', async () => {
+    const {container, context} = render()
+
+    // The button of a child row removes that child only
+    await act(async () => {
+        fireEvent.click(controls(container, 'fa-minus-circle')[1])
+        await flushPromises()
+    })
+
+    expect(context().readTaggedContent.mock.calls).toEqual([[{landId: 1}]])
+    expect(window.confirm.mock.calls).toEqual([['Delete tag "Institutions"? 1 tagged content will be deleted.']])
+    expect(context().setTags.mock.calls.map(([tags]) => shape(tags))).toEqual([[[1, []], [4, []]]])
+})
 
 test('tag removal states the count then saves the tree without the tag', async () => {
     const {container, context} = render()

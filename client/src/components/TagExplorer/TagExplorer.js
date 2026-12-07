@@ -1,31 +1,32 @@
 // Fichier: client/src/components/TagExplorer/TagExplorer.js
 // Description: Composant React pour afficher et gérer une hiérarchie de tags.
-// Utilise la bibliothèque `react-sortable-tree` pour permettre le tri, l'ajout,
-// la suppression et la modification des tags (nom, couleur).
-// Interagit avec le Contexte (ConfigContext) pour persister les changements de tags
-// et pour récupérer les tags associés au "land" courant.
+// L'arbre est rendu par TagTree (listes imbriquées, glisser-déposer HTML5) : le tri, l'ajout,
+// la suppression et la modification des tags (nom, couleur) passent chacun par une opération
+// pure de tagTreeOps.js, adressée par chemin d'index.
+// Interagit avec le Contexte (ConfigContext) pour persister les changements de tags, l'arbre
+// entier à chaque fois, et pour récupérer les tags associés au "land" courant.
 
 import React, {useContext, useEffect, useState} from 'react'
 import {Context} from "../../app/Context"
-import SortableTree, {addNodeUnderParent, removeNodeAtPath, changeNodeAtPath} from 'react-sortable-tree'
-import TagRenderer from "./TagRenderer"
+import TagTree from "./TagTree"
+import {addChild, moveNode, removeNode, renameNode, toggleExpanded} from "./tagTreeOps"
 import {removeTag, withColor} from "./tagActions"
 import './TagExplorer.css'
-import {Button, Modal, OverlayTrigger, Tooltip} from "react-bootstrap"
+import {Button, Modal} from "react-bootstrap"
 import {SketchPicker} from 'react-color'
 
 /**
  * Composant TagExplorer.
- * Affiche une arborescence de tags éditable (ajout, suppression, renommage, changement de couleur).
- * Permet également de visualiser tout le contenu taggué pour le "land" courant.
- * Utilise `react-sortable-tree` pour l'affichage et la manipulation de l'arbre.
+ * Affiche une arborescence de tags éditable (ajout, suppression, renommage, déplacement,
+ * changement de couleur). Permet également de visualiser tout le contenu taggué pour le "land"
+ * courant. Le nom tapé ne vit que dans l'état local jusqu'à la perte du focus ; tout autre geste
+ * envoie aussitôt l'arbre au Contexte.
  */
 function TagExplorer() {
 
     const context = useContext(Context)
     const defaultColor = '#007bff' // Couleur par défaut pour les nouveaux tags
     const [treeData, setTreeData] = useState(context.tags) // État local pour les données de l'arbre
-    const getNodeKey = ({treeIndex}) => treeIndex // Fonction pour obtenir la clé d'un nœud
     const newTag = {name: 'New tag', color: defaultColor, children: []} // Modèle pour un nouveau tag
     const [currentTag, setCurrentTag] = useState(null); // Tag actuellement sélectionné pour le changement de couleur
     // Couleur choisie dans la modale : le tag de l'arbre n'est pas modifié en place
@@ -47,7 +48,7 @@ function TagExplorer() {
 
         <div className="panel py-2">
             <div className="pt-2">
-                <Button onClick={() => context.setTags([...context.tags, newTag])} size="sm" className="mr-2">Add
+                <Button onClick={() => context.setTags(addChild(context.tags, [], newTag))} size="sm" className="mr-2">Add
                     new</Button>
                 <Button onClick={_ => {
                     context.getAllTaggedContent({landId: context.currentLand.id})
@@ -58,79 +59,27 @@ function TagExplorer() {
             <hr/>
 
             <div className="TagExplorer-tagTree">
-                <SortableTree
-                    treeData={treeData}
-                    onChange={tags => {
-                        context.setTags(tags)
+                <TagTree
+                    tree={treeData}
+                    onRename={(path, name) => setTreeData(renameNode(treeData, path, name))}
+                    onRenameCommit={_ => context.setTags(treeData)}
+                    onAddChild={path => context.setTags(addChild(treeData, path, newTag))}
+                    onRemove={(path, tag) => {
+                        // La question dit combien de contenus tagués partent avec le tag
+                        removeTag(
+                            tag,
+                            () => context.readTaggedContent({landId: context.currentLand.id}),
+                            message => window.confirm(message),
+                            () => context.setTags(removeNode(treeData, path))
+                        ).catch(error => console.error(`Failed to delete tag #${tag.id}`, error))
                     }}
-                    scaffoldBlockPxWidth={26}
-                    rowHeight={36}
-                    nodeContentRenderer={TagRenderer}
-                    generateNodeProps={({node: tag, path}) => ({
-                        title: <input
-                            value={tag.name}
-                            onChange={
-                                event => {
-                                    const name = event.target.value
-                                    setTreeData(changeNodeAtPath({
-                                        treeData: [...treeData],
-                                        path,
-                                        getNodeKey,
-                                        newNode: {...tag, name},
-                                    }))
-                                }
-                            }
-                            onBlur={_ => context.setTags(treeData)}
-                        />,
-                        buttons: [
-                            <OverlayTrigger placement="right" overlay={
-                                <Tooltip id={`addTag${tag.id}`}>{`Add tag in ${tag.name}`}</Tooltip>
-                            }>
-                                <button className="TagExplorer-nodeControl"
-                                        onClick={() =>
-                                            context.setTags(addNodeUnderParent({
-                                                    treeData: treeData,
-                                                    parentKey: path[path.length - 1],
-                                                    expandParent: true,
-                                                    getNodeKey,
-                                                    newNode: newTag
-                                                }).treeData
-                                            )
-                                        }>
-                                    <i className="fas fa-plus-circle"/>
-                                </button>
-                            </OverlayTrigger>,
-
-                            <OverlayTrigger placement="right" overlay={
-                                <Tooltip id={`removeTag${tag.id}`}>{`Remove tag ${tag.name}`}</Tooltip>
-                            }>
-                                <button className="TagExplorer-nodeControl"
-                                        onClick={() => {
-                                            // La question dit combien de contenus tagués partent avec le tag
-                                            removeTag(
-                                                tag,
-                                                () => context.readTaggedContent({landId: context.currentLand.id}),
-                                                message => window.confirm(message),
-                                                () => context.setTags(removeNodeAtPath({
-                                                    treeData: treeData,
-                                                    path,
-                                                    getNodeKey,
-                                                }))
-                                            ).catch(error => console.error(`Failed to delete tag #${tag.id}`, error))
-                                        }}>
-                                    <i className="fas fa-minus-circle"/>
-                                </button>
-                            </OverlayTrigger>,
-
-                            <button className="TagExplorer-nodeControl" onClick={_ => {
-                                setCurrentTag(tag);
-                                setPickedColor(tag.color || defaultColor)
-                                setShowModal(true)
-                            }}>
-                                <i className="fas fa-tint" style={{color: tag.color}}/>
-                            </button>
-                        ],
-                    })}
+                    onPickColor={(path, tag) => {
+                        setCurrentTag(tag);
+                        setPickedColor(tag.color || defaultColor)
+                        setShowModal(true)
+                    }}
+                    onToggle={path => context.setTags(toggleExpanded(treeData, path))}
+                    onMove={(from, parentPath, index) => context.setTags(moveNode(treeData, from, parentPath, index))}
                 />
             </div>
         </div>

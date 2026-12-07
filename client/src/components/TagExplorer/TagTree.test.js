@@ -1,10 +1,11 @@
 // Fichier: client/src/components/TagExplorer/TagTree.test.js
 // Description: Tests de l'arbre des tags rendu seul : liste imbriquée, ouverture et fermeture d'un
 // tag, et chaque geste remonté à sa fonction de rappel avec le chemin d'index du tag et le tag.
-// Le composant ne garde aucune donnée : il rend l'arbre qu'il reçoit.
+// Le composant ne garde aucune donnée : il rend l'arbre qu'il reçoit. Le glisser-déposer se
+// simule par ses événements, sans géométrie ; le geste réel reste à contrôler dans un navigateur.
 
 import React from 'react'
-import {fireEvent, render} from '@testing-library/react'
+import {createEvent, fireEvent, render} from '@testing-library/react'
 import TagTree from './TagTree'
 import {toggleExpanded} from './tagTreeOps'
 
@@ -32,6 +33,17 @@ const names = container => [...container.querySelectorAll('.TagTree-name')].map(
 // The control of a row, by its icon, in the order of the rows
 const controls = (container, icon) => [...container.querySelectorAll(`.TagExplorer-nodeControl .${icon}`)]
     .map(i => i.closest('button'))
+// Starts a drag on the handle of a row. jsdom has no DataTransfer: the event carries the part of
+// it that the tree uses
+const startDrag = handle => {
+    const event = createEvent.dragStart(handle)
+    Object.defineProperty(event, 'dataTransfer', {value: {setData: jest.fn(), setDragImage: jest.fn()}})
+    fireEvent(handle, event)
+    return event.dataTransfer
+}
+// fireEvent returns false when a handler prevents the default action: on dragover, that is how
+// a drop target accepts the drop
+const accepts = target => !fireEvent.dragOver(target)
 
 test('renders nested tag names', () => {
     const {container, callbacks} = renderTree()
@@ -111,4 +123,65 @@ test('tint button calls onPickColor', () => {
     fireEvent.click(controls(container, 'fa-tint')[1])
 
     expect(called(callbacks)).toEqual([['onPickColor', [[[0, 0], TAGS[0].children[0]]]]])
+})
+
+test('drop on row moves node as last child', () => {
+    const {container, callbacks} = renderTree()
+    const handles = container.querySelectorAll('.TagTree-handle')
+    const rows = container.querySelectorAll('.TagTree-row')
+
+    // Themes, dropped on the row of Actors, becomes its last child: second place, after Institutions
+    const transfer = startDrag(handles[2])
+    // The browser gets one piece of data, under a type of its own that no text field takes in if the
+    // tag is dropped there by mistake (neither a text type nor the aliases text and url), and the
+    // whole row as the dragged image; the path stays in the tree
+    expect(transfer.effectAllowed).toBe('move')
+    expect(transfer.setData.mock.calls).toEqual([['application/x-mwi-tag', '1']])
+    expect(transfer.setDragImage.mock.calls).toEqual([[rows[2], 0, 0]])
+    expect(accepts(rows[0])).toBe(true)
+    expect(rows[0].className).toContain('TagTree-rowOver')
+    // fireEvent returns false when the drop cancels the default action of the browser
+    expect(fireEvent.drop(rows[0])).toBe(false)
+    expect(called(callbacks)).toEqual([['onMove', [[[1], [0], 1]]]])
+    expect(rows[0].className).not.toContain('TagTree-rowOver')
+
+    // A tag is not dropped on its own row, nor on the row of one of its descendants, nor on its own
+    // name field; the refused drop still cancels the default action
+    startDrag(handles[0])
+    expect(accepts(rows[0])).toBe(false)
+    expect(accepts(rows[1])).toBe(false)
+    expect(rows[1].className).not.toContain('TagTree-rowOver')
+    expect(fireEvent.drop(rows[1])).toBe(false)
+    startDrag(handles[0])
+    expect(fireEvent.drop(container.querySelectorAll('.TagTree-name')[0])).toBe(false)
+    expect(callbacks.onMove).toHaveBeenCalledTimes(1)
+})
+
+test('drop on gap moves node to that index', () => {
+    const {container, callbacks} = renderTree()
+    const handles = container.querySelectorAll('.TagTree-handle')
+    // The gaps, in the order of the page: before Actors, before and after Institutions, before and
+    // after Themes
+    const gaps = container.querySelectorAll('.TagTree-gap')
+    expect(gaps).toHaveLength(5)
+
+    // Institutions, dropped after Themes, takes the third place among the roots
+    startDrag(handles[1])
+    expect(accepts(gaps[3])).toBe(true)
+    expect(gaps[3].className).toContain('TagTree-gapOver')
+    fireEvent.dragLeave(gaps[3])
+    expect(gaps[3].className).not.toContain('TagTree-gapOver')
+    expect(accepts(gaps[4])).toBe(true)
+    fireEvent.drop(gaps[4])
+    expect(called(callbacks)).toEqual([['onMove', [[[0, 0], [], 2]]]])
+
+    // The gaps inside the dragged tag refuse it; once the drag ends without a drop, no gap accepts
+    startDrag(handles[0])
+    expect(accepts(gaps[1])).toBe(false)
+    expect(accepts(gaps[3])).toBe(true)
+    fireEvent.dragEnd(handles[0])
+    expect(gaps[3].className).not.toContain('TagTree-gapOver')
+    expect(accepts(gaps[3])).toBe(false)
+    fireEvent.drop(gaps[3])
+    expect(callbacks.onMove).toHaveBeenCalledTimes(1)
 })

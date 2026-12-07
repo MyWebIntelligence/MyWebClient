@@ -4,31 +4,100 @@
 // et un bouton qui ouvre ou ferme un tag qui a des enfants. Le composant ne garde aucune donnée :
 // il rend l'arbre reçu et remonte chaque geste à son parent par une fonction de rappel, avec le
 // chemin d'index du tag (voir tagTreeOps.js) ; le parent applique l'opération et rend l'arbre neuf.
+// Glisser-déposer HTML5 natif, par la poignée d'une ligne, vers deux cibles explicites : la ligne
+// d'un tag, dont le tag déposé devient le dernier enfant, et l'interstice entre deux lignes, dont
+// il prend le rang. Aucune géométrie n'est lue ; le chemin du tag saisi vit dans une référence.
 
-import React from 'react'
+import React, {useRef, useState} from 'react'
 import PropTypes from 'prop-types'
 import {OverlayTrigger, Tooltip} from 'react-bootstrap'
+import {isWithin} from './tagTreeOps'
 import './TagExplorer.css'
 
 /**
  * Composant TagTree.
  * Un tag ouvert (`expanded`) montre ses enfants. Chaque rappel reçoit le chemin du tag, puis le
- * tag lui-même, sauf onRename, qui reçoit le chemin et le nom tapé.
+ * tag lui-même, sauf onRename, qui reçoit le chemin et le nom tapé, et onMove, qui reçoit le
+ * chemin du tag déplacé, celui de son nouveau parent (vide pour le premier niveau) et son rang
+ * parmi les enfants de ce parent, compté avant le déplacement.
  */
-function TagTree({tree, onRename, onRenameCommit, onAddChild, onRemove, onPickColor, onToggle}) {
+function TagTree({tree, onRename, onRenameCommit, onAddChild, onRemove, onPickColor, onToggle, onMove}) {
+    // Chemin du tag saisi, le temps d'un glisser-déposer ; nul hors d'un glisser parti de l'arbre
+    const dragged = useRef(null)
+    // Cible survolée, à marquer : `row:0.1` pour une ligne, `gap:0.1` pour l'interstice avant le
+    // tag de ce chemin (ou après le dernier enfant)
+    const [over, setOver] = useState(null)
+
+    // Un tag ne se dépose ni dans lui-même ni dans l'un de ses descendants
+    const accepts = parentPath => dragged.current !== null && !isWithin(parentPath, dragged.current)
+
+    const endDrag = () => {
+        dragged.current = null
+        setOver(null)
+    }
+
+    // Une cible de dépôt : le parent visé et le rang visé parmi ses enfants
+    const target = (key, parentPath, index) => ({
+        onDragOver: event => {
+            if (accepts(parentPath)) {
+                // Le dépôt n'est permis que si le survol l'accepte
+                event.preventDefault()
+                setOver(key)
+            }
+        },
+        onDragLeave: event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) {
+                setOver(null)
+            }
+        },
+        onDrop: event => {
+            // Même refusé, le dépôt annule l'action du navigateur, qui pourrait sinon ouvrir ou
+            // insérer ce qui est déposé
+            event.preventDefault()
+            const from = dragged.current
+            const accepted = accepts(parentPath)
+            endDrag()
+            if (accepted) {
+                onMove(from, parentPath, index)
+            }
+        },
+    })
+
+    const gap = (parentPath, index) => {
+        const key = `gap:${[...parentPath, index].join('.')}`
+        return <div className={`TagTree-gap${over === key ? ' TagTree-gapOver' : ''}`} {...target(key, parentPath, index)}/>
+    }
 
     const list = (nodes, parentPath) => <ul className="TagTree-list">
         {nodes.map((tag, index) => {
             const path = [...parentPath, index]
             const children = Array.isArray(tag.children) ? tag.children : []
+            const rowKey = `row:${path.join('.')}`
             return <li key={index}>
-                <div className="TagTree-row">
+                {gap(parentPath, index)}
+                <div className={`TagTree-row${over === rowKey ? ' TagTree-rowOver' : ''}`}
+                     {...target(rowKey, path, children.length)}>
                     <span className="TagTree-toggleSlot">
                         {children.length > 0 && <button
                             aria-label={tag.expanded ? 'Collapse' : 'Expand'}
                             className={`TagTree-toggle ${tag.expanded ? 'TagTree-collapse' : 'TagTree-expand'}`}
                             onClick={() => onToggle(path, tag)}/>}
                     </span>
+
+                    <span className="TagTree-handle"
+                          draggable
+                          onDragStart={event => {
+                              dragged.current = path
+                              event.dataTransfer.effectAllowed = 'move'
+                              // Firefox ne commence un glisser qu'avec une donnée posée. Elle n'est
+                              // pas du texte : un champ de saisie où le tag serait lâché par erreur
+                              // y copierait un texte sans aucun gestionnaire. Le chemin, lui, reste
+                              // dans la référence
+                              event.dataTransfer.setData('application/x-mwi-tag', path.join('.'))
+                              // L'image glissée est la ligne entière, non la seule poignée
+                              event.dataTransfer.setDragImage(event.currentTarget.parentNode, 0, 0)
+                          }}
+                          onDragEnd={endDrag}/>
 
                     <div className="TagTree-contents">
                         <input className="TagTree-name"
@@ -63,6 +132,7 @@ function TagTree({tree, onRename, onRenameCommit, onAddChild, onRemove, onPickCo
                 {tag.expanded && children.length > 0 && list(children, path)}
             </li>
         })}
+        <li>{gap(parentPath, nodes.length)}</li>
     </ul>
 
     return list(tree, [])
@@ -76,7 +146,6 @@ TagTree.propTypes = {
     onRemove: PropTypes.func.isRequired,
     onPickColor: PropTypes.func.isRequired,
     onToggle: PropTypes.func.isRequired,
-    // (chemin du tag, chemin du nouveau parent, rang) : déplace un tag
     onMove: PropTypes.func.isRequired,
 }
 
