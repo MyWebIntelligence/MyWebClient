@@ -1,0 +1,34 @@
+# Fichier: .github/workflows/ci.yml
+# Description: Installation des deux verrous figés, build de l'interface, puis les tests du serveur
+# et de l'interface, sous Node 20 et 26. Ni secret ni publication.
+
+name: CI
+
+on:
+  push:
+    branches: [update2025]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ["20", "26"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      # L'interface d'abord : le postinstall de la racine la trouve alors à jour, au lieu de
+      # l'installer sans verrou figé.
+      - run: yarn --cwd client install --frozen-lockfile
+      - run: yarn install --frozen-lockfile
+      # Le build avant les tests : ceux de la page que le serveur envoie en production ne la
+      # comparent à la page construite, et n'y cherchent un script en ligne, qu'avec client/build ;
+      # sans lui, ils attendent une 404.
+      - run: yarn --cwd client build
+      - run: yarn test

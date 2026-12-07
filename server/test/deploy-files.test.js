@@ -3,7 +3,9 @@
 // container runs here. The production image installs from the lockfiles, builds the interface, then
 // keeps only what the server runs, under a user that is not root; node is started directly, under
 // the init process of the compose files. The compose files publish on 127.0.0.1 only and keep the
-// accounts database on a named volume.
+// accounts database on a named volume. The workflow, read the same way and never run here, runs on
+// pushes to update2025 and on pull requests, under Node 20 and 26, every step unconditional; it
+// installs both lockfiles frozen, the interface first, then builds the interface before the tests.
 
 import test from "node:test"
 import assert from "node:assert/strict"
@@ -242,4 +244,33 @@ test("both compose files run the container under an init process", () => {
     for (const file of composeFiles) {
         assert.equal(service(file).init, "true", file)
     }
+})
+
+test("the workflow installs both lockfiles frozen, the interface first, and builds the interface before the test suites", () => {
+    // Its steps, in order, one line each: the repository checked out and the Node of the matrix set
+    // up, then the commands. The interface installs first: the postinstall of the root then finds
+    // it up to date instead of installing it without a frozen lockfile. The build comes before the
+    // suites: the tests of the page that the server sends in production only compare it with the
+    // built page, and look for inline scripts, when client/build exists; without it they expect a
+    // 404.
+    const workflow = read(".github/workflows/ci.yml")
+    const lines = workflow.split("\n")
+    const steps = lines.map(line => /^\s*(?:-\s+)?(uses|run):\s*(.*)$/.exec(line)).filter(Boolean).map(([, key, value]) => `${key} ${value.trim()}`)
+    assert.deepEqual(steps, [
+        "uses actions/checkout@v7",
+        "uses actions/setup-node@v7",
+        "run yarn --cwd client install --frozen-lockfile",
+        "run yarn install --frozen-lockfile",
+        "run yarn --cwd client build",
+        "run yarn test"
+    ])
+    assert.match(workflow, /^\s+node-version: \$\{\{ matrix\.node \}\}$/m)
+    // Every step runs, and its failure fails the job: no condition on the job or on a step, and no
+    // failure allowed.
+    assert.doesNotMatch(workflow, /^\s*(?:-\s+)?(?:if|continue-on-error):/m)
+    // On pushes to update2025 and on every pull request, under Node 20 and 26
+    const on = lines.slice(lines.indexOf("on:") + 1)
+    const triggers = on.slice(0, on.findIndex(line => /^\S/.test(line))).filter(line => line.trim() !== "" && !line.trim().startsWith("#"))
+    assert.deepEqual(triggers, ["  push:", "    branches: [update2025]", "  pull_request:"])
+    assert.match(workflow, /^\s+node: \["20", "26"\]$/m)
 })
