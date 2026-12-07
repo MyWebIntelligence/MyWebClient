@@ -29,7 +29,7 @@ afterAll(() => {
 })
 
 beforeEach(() => {
-    jest.spyOn(window, 'confirm').mockImplementation(() => true)
+    vi.spyOn(window, 'confirm').mockImplementation(() => true)
 })
 afterEach(() => {
     window.confirm.mockRestore()
@@ -39,7 +39,7 @@ const clone = value => JSON.parse(JSON.stringify(value))
 const render = () => renderWithContext(<TagExplorer/>, {
     tags: clone(TAGS),
     currentLand: {id: 1},
-    readTaggedContent: jest.fn(() => Promise.resolve(CONTENTS)),
+    readTaggedContent: vi.fn(() => Promise.resolve(CONTENTS)),
 })
 // The control of a row, by its icon, in the order of the rows: Actors, Institutions, Themes
 const controls = (container, icon) => [...container.querySelectorAll(`.TagExplorer-nodeControl .${icon}`)]
@@ -50,7 +50,7 @@ const shape = tags => tags.map(tag => [tag.id, tag.children.map(child => child.i
 // tree uses of it
 const startDrag = handle => {
     const event = createEvent.dragStart(handle)
-    Object.defineProperty(event, 'dataTransfer', {value: {setData: jest.fn(), setDragImage: jest.fn()}})
+    Object.defineProperty(event, 'dataTransfer', {value: {setData: vi.fn(), setDragImage: vi.fn()}})
     fireEvent(handle, event)
 }
 
@@ -181,14 +181,14 @@ test('tag color is sent in a copy of the tag', async () => {
 })
 
 test('failed tag writes are logged', async () => {
-    jest.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
     const refusal = status => Object.assign(new Error(`Request failed with status code ${status}`), {response: {status: status}})
     const {container, context} = renderWithContext(<TagExplorer/>, {
         tags: clone(TAGS),
         currentLand: {id: 1},
-        readTaggedContent: jest.fn(() => Promise.resolve(CONTENTS)),
-        setTags: jest.fn(() => Promise.reject(refusal(503))),
-        updateTag: jest.fn(() => Promise.reject(refusal(404))),
+        readTaggedContent: vi.fn(() => Promise.resolve(CONTENTS)),
+        setTags: vi.fn(() => Promise.reject(refusal(503))),
+        updateTag: vi.fn(() => Promise.reject(refusal(404))),
     })
 
     await act(async () => {

@@ -56,9 +56,9 @@ test('removal message states the count', () => {
 })
 
 test('removal goes on when user confirms', async () => {
-    const read = jest.fn(() => Promise.resolve(CONTENTS))
-    const confirm = jest.fn(() => true)
-    const remove = jest.fn(() => Promise.resolve())
+    const read = vi.fn(() => Promise.resolve(CONTENTS))
+    const confirm = vi.fn(() => true)
+    const remove = vi.fn(() => Promise.resolve())
 
     await expect(removeTag(ACTORS, read, confirm, remove)).resolves.toBe(true)
 
@@ -70,8 +70,8 @@ test('removal goes on when user confirms', async () => {
 })
 
 test('removal is skipped when user declines', async () => {
-    const confirm = jest.fn(() => false)
-    const remove = jest.fn(() => Promise.resolve())
+    const confirm = vi.fn(() => false)
+    const remove = vi.fn(() => Promise.resolve())
 
     await expect(removeTag(THEMES, () => Promise.resolve(CONTENTS), confirm, remove)).resolves.toBe(false)
 
@@ -80,10 +80,10 @@ test('removal is skipped when user declines', async () => {
 })
 
 test('removal is skipped when count request fails', async () => {
-    jest.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
     const failure = Object.assign(new Error('Request failed with status code 503'), {response: {status: 503}})
-    const confirm = jest.fn(() => true)
-    const remove = jest.fn(() => Promise.resolve())
+    const confirm = vi.fn(() => true)
+    const remove = vi.fn(() => Promise.resolve())
 
     await expect(removeTag(ACTORS, () => Promise.reject(failure), confirm, remove)).resolves.toBe(false)
 

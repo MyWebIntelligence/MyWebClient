@@ -62,7 +62,7 @@ test('sends a database name outside ASCII encoded as a URI component', async () 
 })
 
 test('failed response reaches the registered handler', async () => {
-    const handler = jest.fn()
+    const handler = vi.fn()
     // Refused with an error status, as axios rejects it; and left unanswered, with no response
     const refused = Object.assign(new Error('Request failed with status code 503'), {
         response: {status: 503, data: {error: 'Database is busy'}, headers: {}},

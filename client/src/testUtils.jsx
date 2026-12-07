@@ -22,7 +22,7 @@ export const REQUEST_FUNCTIONS = [
 
 /**
  * A context value for a component rendered alone: the initial state of ConfigContext, one
- * jest.fn() for each of its functions, then the overrides.
+ * vi.fn() for each of its functions, then the overrides.
  * A function that sends a request resolves at once, as if the server had answered.
  * notFocused answers true, as when no field has the focus: the keyboard shortcuts listen.
  * @param {object} overrides - State values or functions that replace the defaults.
@@ -31,10 +31,10 @@ export const mockContext = (overrides = {}) => {
     const value = {...realValue()}
     Object.keys(value).forEach(key => {
         if (typeof value[key] === 'function') {
-            value[key] = REQUEST_FUNCTIONS.includes(key) ? jest.fn(() => Promise.resolve()) : jest.fn()
+            value[key] = REQUEST_FUNCTIONS.includes(key) ? vi.fn(() => Promise.resolve()) : vi.fn()
         }
     })
-    value.notFocused = jest.fn(() => true)
+    value.notFocused = vi.fn(() => true)
     return {...value, ...overrides}
 }
 
@@ -49,8 +49,8 @@ export const renderWithContext = (ui, overrides = {}) => {
     let context = mockContext(overrides)
     // The land and the expression in view, read from the value in place at the time of the call,
     // as the real context reads its state
-    context.shownLandId = jest.fn(() => context.currentLand ? context.currentLand.id : null)
-    context.shownExpressionId = jest.fn(() => context.currentExpression ? context.currentExpression.id : null)
+    context.shownLandId = vi.fn(() => context.currentLand ? context.currentLand.id : null)
+    context.shownExpressionId = vi.fn(() => context.currentExpression ? context.currentExpression.id : null)
     const wrap = () => <Context.Provider value={context}>{ui}</Context.Provider>
     const result = render(wrap())
     return {
@@ -65,7 +65,7 @@ export const renderWithContext = (ui, overrides = {}) => {
 
 /**
  * Renders the real ConfigContext and returns what render returns, plus `context`, a reader of its
- * current value. The file that calls it simulates app/http.js with jest.mock.
+ * current value. The file that calls it simulates app/http.js with vi.mock.
  */
 export const renderConfigContext = () => {
     let value
@@ -122,14 +122,14 @@ export const route = handlers => (url, body) => {
     return handler ? handler(body, url) : new Promise(() => {})
 }
 
-// The real setImmediate, kept before a test installs the fake timers of jest: the fake one would
+// The real setImmediate, kept before a test installs the fake timers of vitest: the fake one would
 // count each flush among the pending timers that a test checks are gone.
 const realSetImmediate = setImmediate
 
 /**
  * Resolves after every promise callback already queued, and those they queue in turn, has run.
- * Works under the fake timers of jest and leaves no timer behind. A test calls it before it ends,
- * so that no answer reaches a component or the context after the test, where jest would blame
- * the next one.
+ * Works under the fake timers of vitest and leaves no timer behind. A test calls it before it ends,
+ * so that no answer reaches a component or the context after the test, where vitest would report
+ * it against whichever test runs then.
  */
 export const flushPromises = () => new Promise(resolve => realSetImmediate(resolve))

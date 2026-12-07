@@ -1,9 +1,10 @@
 // Fichier: client/src/components/ExpressionExplorer/Expression.test.jsx
 // Description: Tests de caractérisation de la fiche d'une expression, rendue sous un contexte
 // simulé : affichage, sélection et étiquetage d'un extrait, raccourcis clavier, extraction et
-// sauvegarde du texte lisible. jsdom ne fournit pas window.getSelection : les tests du mode
-// lecture le simulent, la sélection réelle reste à contrôler dans un navigateur. Un test qui
-// fige un défaut porte l'identifiant du constat.
+// sauvegarde du texte lisible. jsdom fournit window.getSelection, mais sans mise en page : ni
+// rectangle ni position. Les tests du mode lecture posent une doublure qui donne le texte et son
+// premier rectangle, puis remettent celle de jsdom ; la sélection réelle reste à contrôler dans
+// un navigateur. Un test qui fige un défaut porte l'identifiant du constat.
 
 import React from 'react'
 import {act, fireEvent} from '@testing-library/react'
@@ -22,7 +23,7 @@ const OPENED = {
     currentLand: {id: 1, name: 'land one', expressionCount: 120},
     tags: TAGS,
     taggedContent: [],
-    flatTags: jest.fn(() => TAGS),
+    flatTags: vi.fn(() => TAGS),
 }
 
 const KEY = {escape: 27, left: 37, right: 39, d: 68, e: 69, r: 82, s: 83}
@@ -34,9 +35,11 @@ const readView = container => container.querySelector('.markdown-editor-content'
 // The Save button of the tagging popup, next to its tag list
 const popupSave = container => container.querySelector('.input-group-append button')
 
+// The selection of jsdom, put back after each test
+const realGetSelection = window.getSelection
 // Stands in for the browser selection in read mode: the selected text and its first rectangle
 const selectInPage = text => {
-    window.getSelection = jest.fn(() => ({
+    window.getSelection = vi.fn(() => ({
         toString: () => text,
         rangeCount: 1,
         getRangeAt: () => ({getClientRects: () => [{top: 100, left: 20}]}),
@@ -47,7 +50,7 @@ const render = (overrides = {}) => renderWithContext(<Expression/>, {...OPENED, 
 const edit = (container, text) => fireEvent.change(textarea(container), {target: {value: text}})
 
 beforeEach(() => {
-    jest.spyOn(window, 'confirm').mockImplementation(() => true)
+    vi.spyOn(window, 'confirm').mockImplementation(() => true)
 })
 
 afterEach(() => {
@@ -56,7 +59,7 @@ afterEach(() => {
     if (console.error.mockRestore) {
         console.error.mockRestore()
     }
-    delete window.getSelection
+    window.getSelection = realGetSelection
 })
 
 test('renders title readable and media', () => {
@@ -176,7 +179,7 @@ test('delete expression reloads after delete settles', async () => {
     let answer
     const {container, context} = render({
         // A deletion that the server answers when the test says so
-        deleteExpression: jest.fn(() => new Promise(resolve => { answer = resolve })),
+        deleteExpression: vi.fn(() => new Promise(resolve => { answer = resolve })),
     })
     const reloads = () => ({land: context().getLand.mock.calls, list: context().getExpressions.mock.calls})
     fireEvent.click(button(container, 'Edit'))
@@ -201,7 +204,7 @@ test('delete expression reloads after delete settles', async () => {
 test('delete media reloads after delete settles', async () => {
     let answer
     const {container, context} = render({
-        deleteMedia: jest.fn(() => new Promise(resolve => { answer = resolve })),
+        deleteMedia: vi.fn(() => new Promise(resolve => { answer = resolve })),
     })
 
     // The trash icon of the first image
@@ -222,7 +225,7 @@ test('delete media reloads after delete settles', async () => {
 test('media deletion answered after leaving the expression reloads nothing', async () => {
     let answer
     const {container, context, updateContext} = render({
-        deleteMedia: jest.fn(() => new Promise(resolve => { answer = resolve })),
+        deleteMedia: vi.fn(() => new Promise(resolve => { answer = resolve })),
     })
     fireEvent.click(container.querySelector('.carousel .fa-trash'))
 
@@ -238,10 +241,10 @@ test('media deletion answered after leaving the expression reloads nothing', asy
 })
 
 test('failed deletions are logged then the views reload', async () => {
-    jest.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
     const {container, context} = render({
-        deleteExpression: jest.fn(() => refuse(403)),
-        deleteMedia: jest.fn(() => refuse(500)),
+        deleteExpression: vi.fn(() => refuse(403)),
+        deleteMedia: vi.fn(() => refuse(500)),
     })
     fireEvent.click(button(container, 'Edit'))
 
@@ -343,7 +346,7 @@ test('readabilize waits for reply and flags only real change', async () => {
     let answer
     const {container, context} = render({
         // An extraction that the server answers when the test says so
-        getReadable: jest.fn(() => new Promise(resolve => { answer = resolve })),
+        getReadable: vi.fn(() => new Promise(resolve => { answer = resolve })),
     })
     const view = () => ({text: textarea(container).value, saveDisabled: button(container, 'Save').disabled})
     const extract = async text => {
@@ -379,8 +382,8 @@ test('readabilize waits for reply and flags only real change', async () => {
 })
 
 test('failed readabilize leaves content and flag', async () => {
-    jest.spyOn(console, 'error').mockImplementation(() => {})
-    const {container} = render({getReadable: jest.fn(() => refuse(502))})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const {container} = render({getReadable: vi.fn(() => refuse(502))})
     fireEvent.click(button(container, 'Edit'))
     edit(container, 'edited text')
 
@@ -417,7 +420,7 @@ test('quit with confirmation in read mode posts edited content', async () => {
 test('save lowers changed flag once the server answers, for the text it sent', async () => {
     let answer
     const {container, context, updateContext} = render({
-        saveReadable: jest.fn(() => new Promise(resolve => { answer = resolve })),
+        saveReadable: vi.fn(() => new Promise(resolve => { answer = resolve })),
     })
     fireEvent.click(button(container, 'Edit'))
     edit(container, 'edited text')
@@ -451,8 +454,8 @@ test('save lowers changed flag once the server answers, for the text it sent', a
 test('replies about an expression left change nothing in the next one', async () => {
     const answer = {}
     const {container, updateContext} = render({
-        saveReadable: jest.fn(() => new Promise(resolve => { answer.save = resolve })),
-        getReadable: jest.fn(() => new Promise(resolve => { answer.extract = resolve })),
+        saveReadable: vi.fn(() => new Promise(resolve => { answer.save = resolve })),
+        getReadable: vi.fn(() => new Promise(resolve => { answer.extract = resolve })),
     })
     fireEvent.click(button(container, 'Edit'))
     edit(container, 'edited text')
@@ -472,8 +475,8 @@ test('replies about an expression left change nothing in the next one', async ()
 })
 
 test('failed save keeps changed flag', async () => {
-    jest.spyOn(console, 'error').mockImplementation(() => {})
-    const {container} = render({saveReadable: jest.fn(() => refuse(500))})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const {container} = render({saveReadable: vi.fn(() => refuse(500))})
     fireEvent.click(button(container, 'Edit'))
     edit(container, 'edited text')
 

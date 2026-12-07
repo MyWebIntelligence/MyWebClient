@@ -1,6 +1,7 @@
 // Fichier: client/vite.config.mjs
 // Description: Configuration de Vite pour l'interface : le build de production, que le serveur sert
-// en production, et le serveur de développement, qui relaie les appels de l'API au serveur.
+// en production, le serveur de développement, qui relaie les appels de l'API au serveur, et les
+// tests, que vitest lance.
 
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -27,5 +28,14 @@ export default defineConfig({
         proxy: {
             '^/api([/?]|$)': 'http://127.0.0.1:5001'
         }
+    },
+    test: {
+        // test, expect et les crochets en globales : @testing-library/react y inscrit son
+        // nettoyage après chaque test, et jest-dom étend l'expect global
+        globals: true,
+        environment: 'jsdom',
+        setupFiles: './src/setupTests.js',
+        // Les fichiers de test de src seulement, en .js comme en .jsx
+        include: ['src/**/*.{test,spec}.{js,jsx}']
     }
 })

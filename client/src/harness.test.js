@@ -1,6 +1,6 @@
 // Fichier: client/src/harness.test.js
 // Description: Tests de la chaîne de test de l'interface elle-même : les modules que les vues
-// chargent se résolvent sous jest comme dans le navigateur.
+// chargent se résolvent sous vitest comme dans le navigateur.
 
 import * as marked from 'marked'
 import {flushPromises} from './testUtils'
@@ -11,7 +11,7 @@ test('marked parses markdown', () => {
 })
 
 test('flushPromises runs chained promise callbacks under fake timers and leaves no timer', async () => {
-    jest.useFakeTimers()
+    vi.useFakeTimers()
     const steps = []
     Promise.resolve()
         .then(() => steps.push(1))
@@ -22,6 +22,6 @@ test('flushPromises runs chained promise callbacks under fake timers and leaves 
 
     expect(steps).toEqual([1, 2, 3])
     // A test that checks no timer is left behind must not see the flush itself
-    expect(jest.getTimerCount()).toBe(0)
-    jest.useRealTimers()
+    expect(vi.getTimerCount()).toBe(0)
+    vi.useRealTimers()
 })

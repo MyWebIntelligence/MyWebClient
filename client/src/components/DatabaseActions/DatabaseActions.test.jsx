@@ -9,10 +9,9 @@ import http from '../../app/http'
 import DatabaseActions from './DatabaseActions'
 import {flushPromises, renderWithContext} from '../../testUtils'
 
-jest.mock('../../app/http', () => ({
-    __esModule: true,
-    default: {get: jest.fn(), post: jest.fn()},
-    setDatabase: jest.fn(),
+vi.mock('../../app/http', () => ({
+    default: {get: vi.fn(), post: vi.fn()},
+    setDatabase: vi.fn(),
 }))
 
 // A refusal of the server, as axios rejects it; a download asks for a Blob, and gets its error
@@ -24,14 +23,14 @@ const jsonBlob = body => new Blob([JSON.stringify(body)], {type: 'application/js
 
 let downloaded
 beforeEach(() => {
-    jest.resetAllMocks()
+    vi.resetAllMocks()
     localStorage.setItem('dbFile', '/data/mwi.db')
-    jest.spyOn(window, 'alert').mockImplementation(() => {})
+    vi.spyOn(window, 'alert').mockImplementation(() => {})
     // jsdom has no object URL, and does not follow a link: the name the link gives is recorded
     downloaded = []
-    window.URL.createObjectURL = jest.fn(() => 'blob:mwi')
-    window.URL.revokeObjectURL = jest.fn()
-    jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
+    window.URL.createObjectURL = vi.fn(() => 'blob:mwi')
+    window.URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
         downloaded.push(this.getAttribute('download'))
     })
 })
@@ -96,7 +95,7 @@ test('download falls back on the default name for an empty filename', async () =
 })
 
 test('download falls back on filename when filename* does not decode', async () => {
-    jest.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     // %E5%9C is the start of a character, cut short
     await download("attachment; filename=\"__.db\"; filename*=UTF-8''%E5%9C.db")
@@ -111,7 +110,7 @@ test('failed download shows the error message of the server', async () => {
         503: 'Trop de téléchargements en cours, réessayer dans un instant',
         507: 'Espace disque insuffisant pour préparer le téléchargement',
     }
-    jest.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
     const {container} = renderWithContext(<DatabaseActions/>, {isConnected: true})
     // The error body, a Blob, is read by a FileReader, which answers two turns of the event loop
     // later in jsdom: each click waits for its message, the button being disabled until then

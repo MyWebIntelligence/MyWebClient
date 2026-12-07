@@ -13,23 +13,23 @@ const BOUNDS = {minRelevance: 1, maxRelevance: 9, currentRelevance: 2, minDepth:
 // The relevance slider comes first, the depth slider second
 const sliders = container => container.querySelectorAll('input[type="range"]')
 const move = (slider, value) => fireEvent.change(slider, {target: {value: value}})
-const advance = ms => act(() => { jest.advanceTimersByTime(ms) })
+const advance = ms => act(() => { vi.advanceTimersByTime(ms) })
 
-// At the end of a test: runs every timer still set, React's scheduler included, then counts the
-// calls to the filter functions they made and the timers left. A pending delay would call one.
+// At the end of a test: runs every timer still set, then counts the calls to the filter
+// functions they made and the timers left. A pending delay would call one.
 const settle = context => {
     const calls = () => context.setCurrentRelevance.mock.calls.length + context.setCurrentDepth.mock.calls.length
     const before = calls()
-    act(() => { jest.runAllTimers() })
-    return {calls: calls() - before, timers: jest.getTimerCount()}
+    act(() => { vi.runAllTimers() })
+    return {calls: calls() - before, timers: vi.getTimerCount()}
 }
 
 beforeEach(() => {
-    jest.useFakeTimers()
+    vi.useFakeTimers()
 })
 
 afterEach(() => {
-    jest.useRealTimers()
+    vi.useRealTimers()
 })
 
 test('applies relevance after 400 ms', () => {

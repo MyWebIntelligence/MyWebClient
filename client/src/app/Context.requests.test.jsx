@@ -7,11 +7,10 @@ import {render, wait} from '@testing-library/react'
 import http, {setDatabase} from './http'
 import {ConfigContext, Context} from './Context'
 
-jest.mock('./http', () => ({
-    __esModule: true,
-    default: {get: jest.fn(), post: jest.fn()},
-    setDatabase: jest.fn(),
-    setFailureHandler: jest.fn(),
+vi.mock('./http', () => ({
+    default: {get: vi.fn(), post: vi.fn()},
+    setDatabase: vi.fn(),
+    setFailureHandler: vi.fn(),
 }))
 
 const reply = data => Promise.resolve({data: data})
@@ -53,10 +52,10 @@ const mount = () => {
 }
 
 beforeEach(() => {
-    jest.resetAllMocks()
+    vi.resetAllMocks()
     localStorage.clear()
     // Context.jsx logs every load; the test output keeps only the failures
-    jest.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'log').mockImplementation(() => {})
     http.get.mockImplementation(route({}))
     http.post.mockImplementation(route({}))
 })

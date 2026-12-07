@@ -12,11 +12,10 @@ import {ConfigContext, Context} from '../../app/Context'
 import ExpressionExplorer from './ExpressionExplorer'
 import {flushPromises, refuse, renderWithContext, reply, route} from '../../testUtils'
 
-jest.mock('../../app/http', () => ({
-    __esModule: true,
-    default: {get: jest.fn(), post: jest.fn()},
-    setDatabase: jest.fn(),
-    setFailureHandler: jest.fn(),
+vi.mock('../../app/http', () => ({
+    default: {get: vi.fn(), post: vi.fn()},
+    setDatabase: vi.fn(),
+    setFailureHandler: vi.fn(),
 }))
 
 const LAND = {id: 1, name: 'land one', description: 'synthetic', expressionCount: 120}
@@ -35,7 +34,7 @@ const selectRow = (container, id) => fireEvent.click(container.querySelector(`.e
 const button = (container, text) => [...container.querySelectorAll('button')].find(b => b.textContent === text)
 
 beforeEach(() => {
-    jest.spyOn(window, 'confirm').mockImplementation(() => true)
+    vi.spyOn(window, 'confirm').mockImplementation(() => true)
 })
 
 afterEach(() => {
@@ -104,7 +103,7 @@ test('drop selection reloads after delete settles', async () => {
     const {container, context} = renderWithContext(<ExpressionExplorer/>, {
         ...LISTED,
         // A deletion that the server answers when the test says so
-        deleteExpression: jest.fn(() => new Promise(resolve => { answer = resolve })),
+        deleteExpression: vi.fn(() => new Promise(resolve => { answer = resolve })),
     })
     const reloads = () => ({land: context().getLand.mock.calls, list: context().getExpressions.mock.calls})
     selectRow(container, 8)
@@ -124,10 +123,10 @@ test('drop selection reloads after delete settles', async () => {
 })
 
 test('failed delete is logged then list reloads', async () => {
-    jest.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
     const {container, context} = renderWithContext(<ExpressionExplorer/>, {
         ...LISTED,
-        deleteExpression: jest.fn(() => refuse(403)),
+        deleteExpression: vi.fn(() => refuse(403)),
     })
     selectRow(container, 8)
 
@@ -143,7 +142,7 @@ test('drop answered after another land opened reloads nothing', async () => {
     let answer
     const {container, context, updateContext} = renderWithContext(<ExpressionExplorer/>, {
         ...LISTED,
-        deleteExpression: jest.fn(() => new Promise(resolve => { answer = resolve })),
+        deleteExpression: vi.fn(() => new Promise(resolve => { answer = resolve })),
     })
     selectRow(container, 8)
     fireEvent.click(button(container, 'Drop selection'))
@@ -214,8 +213,8 @@ const reads = () => http.get.mock.calls.map(([url]) => url.split('?')[0])
  * land and turns edit mode on. The POST requests get the answers of `posts`.
  */
 const openExpression = async posts => {
-    jest.spyOn(console, 'log').mockImplementation(() => {})
-    jest.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
     http.post.mockImplementation(route({'/api/connect': () => reply({database: 'mwi.db'}), ...posts}))
     http.get.mockImplementation(route(SERVER))
     let value

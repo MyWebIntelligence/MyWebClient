@@ -10,11 +10,10 @@ import App from './App'
 import http, {setFailureHandler} from '../../app/http'
 import {flushPromises, refuse, reported, route} from '../../testUtils'
 
-jest.mock('../../app/http', () => ({
-    __esModule: true,
-    default: {get: jest.fn(), post: jest.fn()},
-    setDatabase: jest.fn(),
-    setFailureHandler: jest.fn(),
+vi.mock('../../app/http', () => ({
+    default: {get: vi.fn(), post: vi.fn()},
+    setDatabase: vi.fn(),
+    setFailureHandler: vi.fn(),
 }))
 
 const USER = {id: 1, username: 'reader', role: 'user'}
@@ -22,7 +21,7 @@ const originalFetch = global.fetch
 
 // Answers the check of the token, GET /api/auth/me, with the given user
 const answerMe = user => {
-    global.fetch = jest.fn(() => Promise.resolve({ok: true, json: () => Promise.resolve(user)}))
+    global.fetch = vi.fn(() => Promise.resolve({ok: true, json: () => Promise.resolve(user)}))
 }
 
 // Renders the application and lets the check of the token answer
@@ -35,27 +34,26 @@ const mountApp = async () => {
 }
 
 // The application waits one second before it connects to the database it remembers
-const waitForConnection = () => act(() => { jest.advanceTimersByTime(1000) })
+const waitForConnection = () => act(() => { vi.advanceTimersByTime(1000) })
 
-// At the end of a test: runs every timer still set, React's scheduler included, then counts the
-// requests they sent and the timers left
+// At the end of a test: runs every timer still set, then counts the requests they sent and the
+// timers left
 const settle = async () => {
     const sent = () => http.get.mock.calls.length + http.post.mock.calls.length
     const before = sent()
-    act(() => { jest.runAllTimers() })
+    act(() => { vi.runAllTimers() })
     await act(async () => {
         await flushPromises()
     })
-    return {requests: sent() - before, timers: jest.getTimerCount()}
+    return {requests: sent() - before, timers: vi.getTimerCount()}
 }
 
 beforeEach(() => {
-    // Before the fake timers, which are mocks too: a reset after them would empty them
-    jest.resetAllMocks()
-    jest.useFakeTimers()
+    vi.resetAllMocks()
+    vi.useFakeTimers()
     localStorage.clear()
     window.history.pushState({}, '', '/')
-    jest.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'log').mockImplementation(() => {})
     // A request that the test does not answer stays pending
     http.get.mockImplementation(route({}))
     http.post.mockImplementation(route({}))
@@ -64,7 +62,7 @@ beforeEach(() => {
 afterEach(() => {
     console.log.mockRestore()
     global.fetch = originalFetch
-    jest.useRealTimers()
+    vi.useRealTimers()
 })
 
 test('redirects to login without token', async () => {

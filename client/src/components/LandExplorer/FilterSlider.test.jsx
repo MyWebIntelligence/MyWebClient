@@ -20,7 +20,7 @@ const shown = container => {
 
 test('renders label value and range bounds', () => {
     const {container} = render(
-        <FilterSlider label="Minimum relevance" min={1} max={4} defaultValue={2} apply={jest.fn()}/>
+        <FilterSlider label="Minimum relevance" min={1} max={4} defaultValue={2} apply={vi.fn()}/>
     )
 
     expect(shown(container)).toEqual({
@@ -35,7 +35,7 @@ test('renders label value and range bounds', () => {
 test('omits range bounds when undefined', () => {
     // What the filters receive while the land list carries no bounds
     const {container} = render(
-        <FilterSlider label="Maximum depth" min={undefined} max={undefined} defaultValue={2} apply={jest.fn()}/>
+        <FilterSlider label="Maximum depth" min={undefined} max={undefined} defaultValue={2} apply={vi.fn()}/>
     )
 
     expect(shown(container)).toEqual({

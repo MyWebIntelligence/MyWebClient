@@ -21,7 +21,7 @@ const TAGS = [
 
 const CALLBACKS = ['onRename', 'onRenameCommit', 'onAddChild', 'onRemove', 'onPickColor', 'onToggle', 'onMove']
 const renderTree = (tree = TAGS) => {
-    const callbacks = Object.fromEntries(CALLBACKS.map(name => [name, jest.fn()]))
+    const callbacks = Object.fromEntries(CALLBACKS.map(name => [name, vi.fn()]))
     return {...render(<TagTree tree={tree} {...callbacks}/>), callbacks: callbacks}
 }
 // The callbacks that were called, each with its calls
@@ -37,7 +37,7 @@ const controls = (container, icon) => [...container.querySelectorAll(`.TagExplor
 // it that the tree uses
 const startDrag = handle => {
     const event = createEvent.dragStart(handle)
-    Object.defineProperty(event, 'dataTransfer', {value: {setData: jest.fn(), setDragImage: jest.fn()}})
+    Object.defineProperty(event, 'dataTransfer', {value: {setData: vi.fn(), setDragImage: vi.fn()}})
     fireEvent(handle, event)
     return event.dataTransfer
 }

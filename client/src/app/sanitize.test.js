@@ -1,7 +1,7 @@
 // Fichier: client/src/app/sanitize.test.js
 // Description: Tests de l'assainissement du HTML injecté dans la page. Les fragments sont du HTML
 // déjà rendu, tel que marked le produit depuis le texte lisible : ces tests n'importent pas
-// marked. Ils tournent sous le jsdom de jest ; le navigateur, lui, assainit avec son propre DOM.
+// marked. Ils tournent sous le jsdom de vitest ; le navigateur, lui, assainit avec son propre DOM.
 
 import {sanitizeHtml} from './sanitize'
 

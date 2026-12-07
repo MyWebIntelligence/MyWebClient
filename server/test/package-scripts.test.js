@@ -25,9 +25,11 @@ test("the accounts script runs the accounts command with plain node", () => {
     assert.equal(pkg.scripts.accounts, "node server/src/accounts.js")
 })
 
-test("the test script runs the server tests, then the interface tests without watch mode", () => {
-    // Without CI, react-scripts test waits for changes instead of ending
-    assert.equal(pkg.scripts.test, "node --test --test-reporter=tap server/test/*.test.js && CI=true yarn --cwd client test")
+test("the test script runs the server tests, then the interface tests in a single vitest run", () => {
+    assert.equal(pkg.scripts.test, "node --test --test-reporter=tap server/test/*.test.js && yarn --cwd client test")
+    // vitest run ends after one pass, CI or not; vitest alone would wait for changes in a terminal
+    const clientPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "client", "package.json"), "utf8"))
+    assert.equal(clientPkg.scripts.test, "./node_modules/.bin/vitest run")
 })
 
 test("no script calls babel-node and no Babel, session or mail package is declared", () => {

@@ -14,39 +14,22 @@
     "react-bootstrap": "^1.0.0-beta.16",
     "react-color": "2.17.3",
     "react-dom": "^16.12.0",
-    "react-router-dom": "^5.2.0",
-    "react-scripts": "^3.4.0"
+    "react-router-dom": "^5.2.0"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "^4.2.4",
     "@testing-library/react": "^9.3.2",
     "@vitejs/plugin-react": "6.0.3",
+    "jsdom": "29.1.1",
+    "vite": "8.1.0",
+    "vitest": "4.1.9"
+  },
+  "resolutions": {
     "vite": "8.1.0"
   },
   "scripts": {
     "start": "./node_modules/.bin/vite",
     "build": "./node_modules/.bin/vite build",
-    "test": "./node_modules/.bin/react-scripts test",
-    "eject": "./node_modules/.bin/react-scripts eject"
-  },
-  "eslintConfig": {
-    "extends": "react-app"
-  },
-  "jest": {
-    "moduleNameMapper": {
-      "^marked$": "<rootDir>/node_modules/marked/lib/marked.umd.js"
-    }
-  },
-  "browserslist": {
-    "production": [
-      ">0.2%",
-      "not dead",
-      "not op_mini all"
-    ],
-    "development": [
-      "last 1 chrome version",
-      "last 1 firefox version",
-      "last 1 safari version"
-    ]
+    "test": "./node_modules/.bin/vitest run"
   }
 }

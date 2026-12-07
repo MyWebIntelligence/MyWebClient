@@ -7,11 +7,10 @@ import qs from 'qs'
 import http, {setDatabase, setFailureHandler} from './http'
 import {REQUEST_FUNCTIONS, flushPromises, refuse, renderConfigContext, reply, reported, route, unanswered} from '../testUtils'
 
-jest.mock('./http', () => ({
-    __esModule: true,
-    default: {get: jest.fn(), post: jest.fn()},
-    setDatabase: jest.fn(),
-    setFailureHandler: jest.fn(),
+vi.mock('./http', () => ({
+    default: {get: vi.fn(), post: vi.fn()},
+    setDatabase: vi.fn(),
+    setFailureHandler: vi.fn(),
 }))
 
 const clone = value => JSON.parse(JSON.stringify(value))
@@ -56,14 +55,13 @@ const connect = async (count = 120) => {
 }
 
 // Under fake timers, at the end of a test: runs every timer still set, then counts the requests
-// they sent and the timers left. React's scheduler sets a timer at each update, which this
-// clears; a timer of the context would send a request.
+// they sent and the timers left; a timer of the context would send a request.
 const timersLeft = async () => {
     const sent = () => http.get.mock.calls.length + http.post.mock.calls.length
     const before = sent()
-    jest.runAllTimers()
+    vi.runAllTimers()
     await flushPromises()
-    return {requests: sent() - before, timers: jest.getTimerCount()}
+    return {requests: sent() - before, timers: vi.getTimerCount()}
 }
 
 // Answers the POST requests of the given paths with `true`
@@ -74,17 +72,17 @@ const acceptPosts = (...paths) => {
 }
 
 beforeEach(() => {
-    jest.resetAllMocks()
+    vi.resetAllMocks()
     localStorage.clear()
     // Context.jsx logs every load; the test output keeps only the failures
-    jest.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'log').mockImplementation(() => {})
     http.get.mockImplementation(route({}))
     http.post.mockImplementation(route({}))
 })
 
 afterEach(() => {
     console.log.mockRestore()
-    jest.useRealTimers()
+    vi.useRealTimers()
 })
 
 // Reads and navigation
@@ -206,10 +204,10 @@ test('getLand handles missing land', async () => {
 })
 
 test('getLand requests count with current filters', async () => {
-    jest.useFakeTimers()
+    vi.useFakeTimers()
     const context = await connect()
     context().setCurrentDepth(5)
-    jest.advanceTimersByTime(400)
+    vi.advanceTimersByTime(400)
     await flushPromises()
     http.get.mockClear()
     http.get.mockImplementation(route(engine(75)))
@@ -274,11 +272,11 @@ test('getLand leaves bounds unset when reply has none', async () => {
 })
 
 test('getLand on land switch resets filters and loads expressions and tags', async () => {
-    jest.useFakeTimers()
+    vi.useFakeTimers()
     const context = await connect()
     context().setCurrentDepth(4)
     context().setCurrentPage(2)
-    jest.advanceTimersByTime(400)
+    vi.advanceTimersByTime(400)
     await flushPromises()
     http.get.mockClear()
 
@@ -304,14 +302,14 @@ test('getLand on land switch resets filters and loads expressions and tags', asy
 })
 
 test('getExpressions sends filters paging and sort', async () => {
-    jest.useFakeTimers()
+    vi.useFakeTimers()
     const context = await connect()
     context().setCurrentDepth(1)
     // The land reply first, before the sort and the page change
     await flushPromises()
     context().setSortColumn('title')
     context().setCurrentPage(2)
-    jest.advanceTimersByTime(400)
+    vi.advanceTimersByTime(400)
     await flushPromises()
     http.get.mockClear()
     http.get.mockImplementation(route({'/api/expressions': () => reply([{id: 8, title: 'eight'}])}))
@@ -657,10 +655,10 @@ test('deleteMedia posts expression and url', async () => {
 })
 
 test('setCurrentRelevance keeps page one after land reply', async () => {
-    jest.useFakeTimers()
+    vi.useFakeTimers()
     const context = await connect(200)
     context().setCurrentPage(3)
-    jest.advanceTimersByTime(400)
+    vi.advanceTimersByTime(400)
     await flushPromises()
     http.get.mockClear()
 
@@ -670,7 +668,7 @@ test('setCurrentRelevance keeps page one after land reply', async () => {
     await flushPromises()
     // The land reply leaves the page alone
     expect(context().currentPage).toBe(1)
-    jest.advanceTimersByTime(400)
+    vi.advanceTimersByTime(400)
     await flushPromises()
     expect(gets()).toEqual([
         '/api/land?id=1&minRelevance=5&maxDepth=2',
@@ -680,16 +678,16 @@ test('setCurrentRelevance keeps page one after land reply', async () => {
 })
 
 test('setCurrentDepth resets page and reloads expressions', async () => {
-    jest.useFakeTimers()
+    vi.useFakeTimers()
     const context = await connect(200)
     context().setCurrentPage(3)
-    jest.advanceTimersByTime(400)
+    vi.advanceTimersByTime(400)
     await flushPromises()
     http.get.mockClear()
 
     context().setCurrentDepth(1)
     await flushPromises()
-    jest.advanceTimersByTime(400)
+    vi.advanceTimersByTime(400)
     await flushPromises()
 
     // The count, then the first page of the list, both under the new depth
@@ -702,11 +700,11 @@ test('setCurrentDepth resets page and reloads expressions', async () => {
 })
 
 test('depth zero is sent as zero', async () => {
-    jest.useFakeTimers()
+    vi.useFakeTimers()
     const context = await connect()
 
     context().setCurrentDepth(0)
-    jest.advanceTimersByTime(400)
+    vi.advanceTimersByTime(400)
     await flushPromises()
 
     expect(gets()).toEqual([
@@ -717,16 +715,16 @@ test('depth zero is sent as zero', async () => {
 })
 
 test('setCurrentPage loads expressions after 400 ms', async () => {
-    jest.useFakeTimers()
+    vi.useFakeTimers()
     const context = await connect(200)
 
     context().setCurrentPage(2)
 
     expect(pick(context(), ['isLoadingExpressions', 'currentPage'])).toEqual({isLoadingExpressions: true, currentPage: 2})
-    jest.advanceTimersByTime(399)
+    vi.advanceTimersByTime(399)
     await flushPromises()
     expect(http.get).not.toHaveBeenCalled()
-    jest.advanceTimersByTime(1)
+    vi.advanceTimersByTime(1)
     await flushPromises()
     expect(gets()).toEqual([
         '/api/expressions?landId=1&minRelevance=0&maxDepth=2&offset=50&limit=50&sortColumn=id&sortOrder=1',
