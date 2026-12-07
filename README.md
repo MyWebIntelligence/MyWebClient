@@ -4,6 +4,8 @@ Bienvenue sur MyWebClient ! C'est une application web qui vous aide à travaille
 
 **Important :** Avant d'utiliser MyWebClient, vous devez d'abord installer MyWebIntelligencePython et l'utiliser pour créer une base de données. MyWebClient a besoin de cette base de données pour fonctionner.
 
+La branche de référence du dépôt est `update2025` ; `master` porte une ligne antérieure de l'application, sans écran de connexion.
+
 L'application se compose de deux parties qui tournent en même temps :
 1.  Le **client ReactJS** : C'est l'interface que vous voyez et utilisez dans votre navigateur.
 2.  Le **serveur API** : C'est un petit programme en arrière-plan qui permet au client de lire et écrire dans la base de données SQLite.
@@ -67,7 +69,7 @@ Docker Compose se charge d'orchestrer le client et le serveur dans un même cont
 
 **Les deux fichiers Compose.**
 
-* `docker-compose.yml`, pour le développement : l'image `Dockerfile` tourne en root, le dossier du projet y est monté sur `/app`, et `yarn standalone` y lance l'interface de développement (port 3000) et le serveur (port 5001), que nodemon relance à chaque modification. Les comptes vivent dans le volume nommé `mywebclient_state_dev`. Le conteneur lit le fichier `.env` du dossier qu'il monte : un `PORT` défini là y déplace le serveur hors du port publié ; laissez `PORT` vide si vous utilisez ce fichier.
+* `docker-compose.yml`, pour le développement : l'image `Dockerfile` tourne en root, le dossier du projet y est monté sur `/app`, et `yarn standalone` y lance l'interface de développement (port 3000) et le serveur (port 5001), que nodemon relance à chaque modification. Les comptes vivent dans le volume nommé `mywebclient_state_dev`. Le conteneur lit le fichier `.env` du dossier qu'il monte : un `PORT` défini là y déplace le serveur hors du port publié ; laissez `PORT` vide si vous utilisez ce fichier. Les paquets installés dans l'image, ceux de la racine et ceux de l'interface, vivent dans les volumes nommés `node_modules` et `client_node_modules`, montés par-dessus ceux du dossier du projet. Docker ne copie les fichiers de l'image dans un volume que s'il est vide quand un conteneur le monte : après un changement de `yarn.lock` ou de `client/yarn.lock`, l'image reconstruite porte les nouveaux paquets, mais le conteneur garde ceux des volumes. Après un tel changement, supprimez ces deux volumes et reconstruisez l'image avant de relancer : `docker compose down`, puis `docker volume rm mywebclient_node_modules mywebclient_client_node_modules` (noms préfixés par celui du dossier, voir plus bas), puis `docker compose build`, puis `docker compose up` ; `docker compose up --build` enchaîne les deux dernières. `docker compose up` seul ne reconstruit pas une image existante. `docker compose down -v` supprime aussi les deux volumes, mais avec celui des comptes de développement.
 * `docker-compose.prod.yml`, pour l'usage courant : l'image `Dockerfile.prod`, construite en deux étapes, ne garde que le serveur, ses dépendances et l'interface construite. Le serveur y est lancé par `node`, directement, sous un utilisateur qui n'est pas root (UID 10001, réglable par l'argument de build `APP_UID`), et sous le processus d'init que pose `init: true`, qui transmet à `node` le signal de `docker stop`. Les comptes vivent dans le volume nommé `mywebclient_state`, à `/state/admin.db` dans le conteneur : ils survivent à la recréation du conteneur, et `docker compose down -v` les efface. Un contrôle de santé demande la page d'accueil au serveur ; `docker compose ps` en affiche l'état. Hors Compose, lancez l'image avec `docker run --init`, pour que `node` ne soit pas le processus 1 du conteneur. Sur un hôte Linux, le dossier de `MWI_DATA_PATH` doit être inscriptible par l'UID 10001 : le serveur y range les bases envoyées et les instantanés des téléchargements.
 
 Docker Compose prend le nom du dossier pour préfixe : le volume des comptes de production s'appelle par exemple `mywebclient_mywebclient_state` (`docker volume ls`). Les fichiers Compose ne transmettent au conteneur ni `PORT`, ni `DATA_ROOT`, ni `ADMIN_DB_PATH` du fichier `.env` : ils fixent eux-mêmes `DATA_ROOT` à `/data`, point de montage de `MWI_DATA_PATH`, et `ADMIN_DB_PATH` à `/state/admin.db`.
@@ -102,7 +104,7 @@ Cette méthode vous donne plus de contrôle mais demande d'installer quelques ou
 
 **Ce qu'il vous faut :**
 *   [Git](https://git-scm.com/downloads) : Pour télécharger le code.
-*   [NodeJS](https://nodejs.org/en/download/) (version 12.16 ou une version compatible) : C'est l'environnement qui fait tourner JavaScript côté serveur.
+*   [NodeJS](https://nodejs.org/en/download/) (20.19 ou suivante dans la ligne 20, 22.13 ou suivante dans la ligne 22, ou 24 et suivantes : les versions qu'admettent Vite, vitest et jsdom ; le projet est vérifié sous 20.19.2 et 26.3.1) : C'est l'environnement qui fait tourner JavaScript côté serveur.
 *   [Yarn](https://classic.yarnpkg.com/en/docs/install) (version 1.22 ou une version compatible) : C'est un gestionnaire de paquets pour les projets JavaScript, un peu comme un assistant qui télécharge et gère les outils dont le projet a besoin.
 *   Avoir installé et configuré [MyWebIntelligencePython](https://github.com/MyWebIntelligence/MyWebIntelligencePython) et sa base de données.
 
@@ -135,7 +137,9 @@ Une fois que tout est installé (avec l'option 2) :
     yarn standalone
     ```
     Cela va démarrer à la fois le serveur API et le client ReactJS.
-3.  Ouvrez votre navigateur web et allez à l'adresse `http://localhost:3000`.
+3.  Ouvrez votre navigateur web et allez à l'adresse `http://127.0.0.1:3000`.
+
+`yarn standalone` lance `yarn server` et `yarn client`. Le second démarre le serveur de développement de l'interface, Vite, sur le port 3000 de `127.0.0.1`, ou de l'adresse de `HOST` ; il s'arrête si ce port est déjà pris, et relaie au serveur API, `http://127.0.0.1:5001`, le chemin `/api` et tout chemin qui commence par `/api/`. Cette cible est fixe : en développement, laissez `PORT` vide ou à `5001`, et `HOST` à `127.0.0.1` ou `0.0.0.0`, dans l'environnement comme dans `.env` ; sur un autre port ou une autre adresse, le serveur API reste hors de portée du relais, et chaque appel à `/api` échoue. Hors production, le serveur API ne sert aucune page : l'interface s'ouvre sur le port 3000.
 
 Le serveur API se lance aussi seul, directement avec `node` :
 
@@ -238,6 +242,14 @@ Quand le serveur ne peut pas servir la base, sa réponse dit pourquoi :
 
 Un arrêt du serveur pendant un transfert peut laisser un envoi partiel (`.upload-….part`) ou un instantané. Ces restes partent au transfert suivant, une heure après leur dernière écriture.
 
+### Construire l'interface
+
+```bash
+yarn --cwd client build
+```
+
+Vite construit l'interface dans `client/build`, que le serveur sert quand `NODE_ENV` vaut `production`, et y copie `client/public` tel quel ; l'image de production lance la même commande. Le build vise les navigateurs de la base de référence de Vite : Chrome et Edge 111, Firefox 114, Safari 16.4 sur macOS et iOS, et leurs versions suivantes. La page construite ne porte aucun script en ligne, ce qu'exige la politique de contenu du serveur (voir [Sécurité du serveur](#sécurité-du-serveur)).
+
 ### Lancer les tests
 
 Une seule commande lance les tests du serveur puis, s'ils passent, ceux de l'interface :
@@ -246,7 +258,7 @@ Une seule commande lance les tests du serveur puis, s'ils passent, ceux de l'int
 yarn test
 ```
 
-Les tests du serveur utilisent le lanceur de tests intégré à Node.js (version 20 ou suivante), sans dépendance supplémentaire. Ils travaillent sur des bases temporaires, créées dans le dossier temporaire du système, et démarrent le serveur sur l'adresse locale `127.0.0.1`. Deux fichiers, `server/test/launch.test.js` et `server/test/login-input.test.js`, lancent le vrai point d'entrée par `node`, sur `127.0.0.1` et sur un port que le système choisit (`PORT=0`) ; `launch.test.js` le lance aussi une fois sur l'adresse `::1`. `server/test/accounts.test.js` lance la commande des comptes par `node`, sur une base des comptes temporaire. `server/test/deploy-files.test.js` lit les Dockerfiles et les fichiers Compose, sans rien construire.
+Les tests du serveur utilisent le lanceur de tests intégré à Node.js (version 20 ou suivante), sans dépendance supplémentaire. Ils travaillent sur des bases temporaires, créées dans le dossier temporaire du système, et démarrent le serveur sur l'adresse locale `127.0.0.1`. Deux fichiers, `server/test/launch.test.js` et `server/test/login-input.test.js`, lancent le vrai point d'entrée par `node`, sur `127.0.0.1` et sur un port que le système choisit (`PORT=0`) ; `launch.test.js` le lance aussi une fois sur l'adresse `::1`. `server/test/accounts.test.js` lance la commande des comptes par `node`, sur une base des comptes temporaire. `server/test/deploy-files.test.js` lit les Dockerfiles, les fichiers Compose et le workflow d'intégration continue, sans rien construire ni lancer.
 
 Les tests de l'interface (vitest, dans un environnement jsdom) se lancent aussi seuls, suivis au besoin d'un motif de chemin (`src/app`, par exemple) :
 
@@ -256,6 +268,8 @@ yarn --cwd client test
 
 Le script lance `vitest run`, qui s'arrête après un passage ; `vitest` seul, lancé dans un terminal, attendrait des modifications. Ces tests simulent le client HTTP : ils n'ouvrent ni base ni port. Ils tournent sous Node.js 20, celui des images, comme sous Node.js 26.
 
+Le workflow `.github/workflows/ci.yml` refait ces étapes sous Node.js 20 et 26, à chaque envoi sur `update2025` et à chaque demande de fusion : installation figée (`--frozen-lockfile`) de `client/yarn.lock`, puis de `yarn.lock`, build de l'interface, puis `yarn test`. Le build passe avant les tests : ceux de la page que le serveur envoie en production ne la comparent à la page construite, et n'y cherchent un script en ligne, qu'avec `client/build` ; sans lui, ils attendent une 404.
+
 ## Authentification : Votre Compte Administrateur Initial
 
 Au tout premier lancement, par Docker, `yarn standalone` ou `yarn server`, `node server/src/initAdmin.js` crée le compte `admin`, de rôle `admin`, si la base des comptes n'en a pas encore ; `yarn start` ne lance que le serveur. Son adresse e-mail est celle de `ADMIN_EMAIL` (`admin@mywebclient.local` par défaut). Un compte `admin` déjà présent n'est jamais modifié : `ADMIN_PASSWORD` ne sert qu'à sa création.
@@ -264,6 +278,8 @@ Au tout premier lancement, par Docker, `yarn standalone` ou `yarn server`, `node
 
 * **Fourni**, par `ADMIN_PASSWORD` ou en argument de `initAdmin.js` : il n'est jamais affiché. C'est la seule voie quand `NODE_ENV` vaut `production`, donc avec l'image de production : sans lui, la création s'arrête sur une erreur qui nomme `ADMIN_PASSWORD` (code de sortie 1).
 * **Généré**, hors production et quand `ADMIN_PASSWORD` est vide : un mot de passe aléatoire s'affiche une seule fois, sur la sortie d'erreur, dans la ligne `Mot de passe admin généré, affiché cette seule fois : …`. Il n'est écrit nulle part ailleurs : notez-le aussitôt. Avec Docker Compose, il se lit dans le journal du conteneur (`docker compose logs mywebclient`) tant que ce journal est gardé.
+
+Les versions précédentes écrivaient le mot de passe du compte `admin`, fourni ou généré, dans un fichier `admin_password.txt`, dans le dossier de lancement du serveur. Cette version ne lit ni n'écrit ce fichier : supprimez-le s'il existe encore, et changez le mot de passe qu'il porte s'il sert toujours (`yarn accounts passwd admin`).
 
 Pour fournir le mot de passe :
 
@@ -310,30 +326,31 @@ Un mot de passe changé ne ferme pas les sessions déjà ouvertes : un jeton ém
 ## Sécurité du serveur
 
 * Le serveur n'écoute que sur `127.0.0.1` sans `HOST`, et les fichiers Compose ne publient leurs ports que sur `127.0.0.1`.
-* Chaque réponse porte les en-têtes `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` et une politique de contenu (`Content-Security-Policy`) qui n'admet les scripts, les styles, les polices et les connexions que de l'origine du serveur, admet les images de toute origine et refuse tout objet comme toute mise en cadre de la page. Un script en ligne ne s'exécute pas : l'interface se construit donc sans script d'amorçage en ligne, ce que fait l'image de production ; un build fait à la main demande `INLINE_RUNTIME_CHUNK=false` (`NODE_OPTIONS=--openssl-legacy-provider INLINE_RUNTIME_CHUNK=false yarn --cwd client build`). Aucune réponse ne nomme Express.
+* Chaque réponse porte les en-têtes `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` et une politique de contenu (`Content-Security-Policy`) qui n'admet les scripts, les styles, les polices et les connexions que de l'origine du serveur, admet les images de toute origine et refuse tout objet comme toute mise en cadre de la page. Un script en ligne ne s'exécute pas : la page que construit Vite n'en porte aucun, par `yarn --cwd client build` comme dans l'image de production. Aucune réponse ne nomme Express.
 * Une erreur de base de données répond par son libellé et un identifiant de requête (`request_id`), jamais par le message de SQLite : le journal du serveur garde ce message sous le même identifiant. Avec un jeton, tout chemin inconnu sous `/api` répond par une erreur 404 en JSON, quelle que soit la méthode ; sans jeton, par une erreur 401.
 * L'interface n'injecte dans la page le texte lisible d'une expression, rendu de son markdown, qu'une fois assaini par DOMPurify, avec son profil HTML seul : ni script, ni attribut de gestionnaire d'événement (`onerror`, `onclick`…), ni URL `javascript:`, ni lien `data:`, ni SVG, ni MathML. Les cadres (`iframe`) et les objets (`object`, `embed`) disparaissent aussi, et une balise inconnue ne laisse que son texte. Titres, listes, liens, images, tableaux et mise en forme s'affichent tels quels, à deux détails près : un lien perd son attribut `target`, et un titre l'identifiant qui porterait le nom d'une propriété du document ou d'un formulaire (`images`, `title`, `method`…), ce qui rompt un lien interne vers lui. La sélection d'un extrait porte toujours sur le markdown enregistré.
 * Un jeton n'est accepté que s'il est un jeton d'accès : un jeton dont le claim `typ` existe et vaut autre chose que `access`, un jeton de rafraîchissement de l'API par exemple, reçoit une erreur 401.
 
 ## Commandes Docker utiles
 
-*   **Voir les conteneurs Docker qui tournent :**
-    Utile pour connaître l'ID de votre conteneur `mwiclient` s'il est en cours d'exécution.
+Depuis le dossier du projet. Le service des deux fichiers Compose s'appelle `mywebclient` ; pour l'image de production, ajoutez `-f docker-compose.prod.yml` après `docker compose`.
+
+*   **Voir l'état du conteneur :**
     ```bash
-    docker ps
+    docker compose ps
     ```
 *   **Arrêter le conteneur :**
     ```bash
-    docker stop mwiclient
+    docker compose stop
     ```
 *   **Redémarrer un conteneur arrêté :**
     ```bash
-    docker start mwiclient
+    docker compose start
     ```
-*   **Voir les logs (messages) du conteneur :**
+*   **Voir les logs (messages) du conteneur, et suivre les suivants :**
     Si quelque chose ne va pas, les messages d'erreur sont souvent ici.
     ```bash
-    docker logs mwiclient
+    docker compose logs -f mywebclient
     ```
 
-C'est tout ! Vous devriez maintenant être capable d'installer et de lancer MyWebClient. N'hésitez pas à relire attentivement les étapes, surtout celle concernant le chemin vers vos données (`-v /chemin/vers/vos/donnees/mywi:/data`) car c'est une source fréquente de petits soucis au début.
+C'est tout ! Vous devriez maintenant être capable d'installer et de lancer MyWebClient. N'hésitez pas à relire attentivement les étapes, surtout celle concernant le chemin vers vos données (`MWI_DATA_PATH`) car c'est une source fréquente de petits soucis au début.
