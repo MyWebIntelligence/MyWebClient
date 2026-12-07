@@ -15,6 +15,7 @@
 
 # misc
 .DS_Store
+Icon?
 .env
 .env.local
 .env.development.local
@@ -31,5 +32,4 @@ admin.db
 *.db-wal
 admin_password.txt
 .Rhistory
-AGENTS.md
 test.db
