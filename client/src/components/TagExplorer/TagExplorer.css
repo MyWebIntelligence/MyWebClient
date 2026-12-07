@@ -177,17 +177,3 @@
     display: flex;
     flex: none;
 }
-
-.rst__lineHalfHorizontalRight::before, .rst__lineFullVertical::after, .rst__lineHalfVerticalTop::after, .rst__lineHalfVerticalBottom::after {
-    background-color: #ced4da!important;
-}
-
-.rst__lineHalfHorizontalRight::before, .rst__lineFullVertical::after, .rst__lineHalfVerticalTop::after, .rst__lineHalfVerticalBottom::after {
-    position: absolute;
-    content: '';
-    background-color: #ced4da!important;
-}
-
-.rst__placeholder {
-    max-width: 100%!important;
-}

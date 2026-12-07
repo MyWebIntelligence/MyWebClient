@@ -14,7 +14,6 @@ import DatabaseActions from '../DatabaseActions/DatabaseActions';
 import ErrorBanner from './ErrorBanner';
 import Login from '../Login';
 import './App.css';
-import 'react-sortable-tree/style.css';
 
 /**
  * Composant MainApp.
