@@ -203,7 +203,11 @@ test('failed tag writes are logged', async () => {
         await flushPromises()
     })
 
-    expect(console.error.mock.calls.map(([message, error]) => [message, error.response.status])).toEqual([
+    // Les avertissements de React (defaultProps, findDOMNode), émis au premier rendu du sélecteur de
+    // couleur dans le fichier, donc ici quand ce test est lancé seul, ne sont pas ce que
+    // l'interface journalise
+    const logged = console.error.mock.calls.filter(([message]) => !String(message).startsWith('Warning: '))
+    expect(logged.map(([message, error]) => [message, error.response.status])).toEqual([
         ['Failed to delete tag #4', 503],
         ['Failed to update tag #4', 404],
     ])
