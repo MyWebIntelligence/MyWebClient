@@ -66,7 +66,7 @@ test("POST /api/updateTag writes into the file that replaced the database by a r
     const file = await createEngineDb(app.dataRoot)
     const headers = await on(file)
     // The server opens the database and keeps its handle.
-    assert.equal((await app.request("/api/lands", { headers })).status, 200)
+    const { handle } = await serverHandle(t, headers)
     const closes = t.mock.method(sqlite.Database.prototype, "close")
 
     // A new version takes the name of the database by a rename, as an upload or the engine does.
@@ -79,10 +79,9 @@ test("POST /api/updateTag writes into the file that replaced the database by a r
     const response = await app.request("/api/updateTag", { method: "POST", json: { id: 1, name: "Renamed", color: "#00ff00" }, headers })
 
     assert.deepEqual({ status: response.status, body: await response.json() }, { status: 200, body: true })
-    // The handle of the file that lost its name is closed. Counted before the test opens a
-    // connection of its own to the file: where os.tmpdir() is a real path (Linux, a container,
-    // TMPDIR=/private/tmp), that connection bears the same file name.
-    assert.equal(closes.mock.calls.filter(call => call.this.filename === fs.realpathSync(file)).length, 1)
+    // The handle of the file that lost its name is closed, once. The connection of the transaction
+    // of the update bears the same file name.
+    assert.equal(closes.mock.calls.filter(call => call.this === handle).length, 1)
     const db = await openDb(file)
     try {
         assert.deepEqual(await db.get("SELECT name, color FROM tag WHERE id = 1"), { name: "Renamed", color: "#00ff00" })
@@ -122,8 +121,6 @@ test("GET /api/lands reads names with reserved characters and a percent sign, en
 
 // Statements of the server, to tell its calls apart in a spy.
 const LANDS = "SELECT id, name FROM land ORDER BY id"
-const CURRENT_TAGS = "SELECT id FROM tag WHERE land_id = ?"
-const isTagUpdate = (sql) => String(sql).startsWith("UPDATE tag SET name")
 
 // Opens the database through the server, with a spy on the reads of every connection, and returns
 // the handle the server keeps for it: the connection that read the lands.
@@ -131,6 +128,13 @@ const serverHandle = async (t, headers) => {
     const reads = t.mock.method(sqlite.Database.prototype, "all")
     assert.equal((await app.request("/api/lands", { headers })).status, 200)
     return { handle: reads.mock.calls.find(call => call.arguments[0] === LANDS).this, reads }
+}
+
+// A spy on the statements run by every connection. began() tells whether a connection of its own,
+// on the file of `handle`, has asked for the write lock of a transaction.
+const transactionSpy = (t, handle) => {
+    const runs = t.mock.method(sqlite.Database.prototype, "run")
+    return () => runs.mock.calls.some(call => call.this !== handle && call.this.filename === handle.filename && call.arguments[0] === "BEGIN IMMEDIATE")
 }
 
 // Puts a new version of the database under its name by a rename, as the engine does: its first
@@ -215,15 +219,17 @@ const recordOrder = (t, isHandle) => {
 test("a request in flight keeps the handle of a database replaced under it, closed once it has answered", { timeout: 20000 }, async (t) => {
     const file = await createEngineDb(app.dataRoot)
     const headers = await on(file)
-    const { handle, reads } = await serverHandle(t, headers)
+    const { handle } = await serverHandle(t, headers)
     const closes = t.mock.method(sqlite.Database.prototype, "close")
     const closed = () => closes.mock.calls.filter(call => call.this === handle).length
+    const began = transactionSpy(t, handle)
 
-    // A: a write of the tags whose first read waits for the exclusive lock of another process, on
-    // the handle of the file.
+    // A: a write of the tags that holds the handle of the file while its transaction, on a
+    // connection of its own, waits for the exclusive lock of another process. Land 2 has no tag:
+    // the empty tree is its whole tree.
     const release = await holdLock(t, file, "exclusive")
-    const a = app.request("/api/tags", { method: "POST", json: { landId: 1, tags: [] }, headers, signal: AbortSignal.timeout(15000) })
-    await eventually(() => assert.equal(reads.mock.calls.some(call => call.this === handle && call.arguments[0] === CURRENT_TAGS), true), { timeout: 5000 })
+    const a = app.request("/api/tags", { method: "POST", json: { landId: 2, tags: [] }, headers, signal: AbortSignal.timeout(15000) })
+    await eventually(() => assert.equal(began(), true), { timeout: 5000 })
 
     // The database is replaced by a rename. B, on the new file, answers from it.
     await replaceByRename(file)
@@ -242,25 +248,139 @@ test("a request in flight keeps the handle of a database replaced under it, clos
     assert.equal(closed(), 1)
 })
 
+// The rename comes between two writes of the transaction. SQLite refuses a write into a file that
+// lost its name only at the first write of a transaction, in rollback journal mode, and never in
+// WAL mode: the writes that follow would go to the old file (rollback journal), or to the WAL of
+// the name, read as pages of the replacement (WAL).
+test("POST /api/tags on a database replaced by rename during its transaction rolls back and answers 500", { timeout: 20000 }, async (t) => {
+    let round // the file of the round, its replacement, and how far the transaction has gone
+    const run = sqlite.Database.prototype.run
+    t.mock.method(sqlite.Database.prototype, "run", function (sql, ...rest) {
+        if (round && !round.renamed && this.filename === round.real) {
+            if (round.wrote) {
+                round.renamed = true
+                fs.renameSync(round.replacement, round.file)
+            } else if (/^(INSERT|UPDATE|DELETE)\b/.test(sql)) {
+                round.wrote = true
+            }
+        }
+        return run.call(this, sql, ...rest)
+    })
+    const logged = t.mock.method(console, "error", () => {})
+    const state = async (file) => {
+        const db = await openDb(file)
+        try {
+            return { lands: await db.all("SELECT id, name FROM land ORDER BY id"), tags: await db.all("SELECT id, land_id, name FROM tag ORDER BY id") }
+        } finally {
+            await db.close()
+        }
+    }
+
+    for (const mode of ["delete", "wal"]) {
+        const file = await createEngineDb(app.dataRoot)
+        const headers = await on(file)
+        // The replacement: its first land is named "replaced". Both files in the journal mode of
+        // the round.
+        const replacement = await createEngineDb(app.root)
+        for (const target of [file, replacement]) {
+            const db = await openDb(target)
+            await db.all(`PRAGMA journal_mode = ${mode}`)
+            if (target === replacement) await db.run("UPDATE land SET name = 'replaced' WHERE id = 1")
+            await db.close()
+        }
+        // A hard link keeps the file that loses its name readable.
+        const old = path.join(app.root, `old-${mode}.db`)
+        fs.linkSync(file, old)
+        const before = { named: await state(replacement), old: await state(file) }
+        round = { file, real: fs.realpathSync(file), replacement, wrote: false, renamed: false }
+
+        // Three new tags on land 2, which has none: the rename comes before the second INSERT.
+        const res = await app.request("/api/tags", { method: "POST", json: { landId: 2, tags: [
+            { name: "A", color: "#111111", children: [{ name: "B", color: "#222222", children: [] }] },
+            { name: "C", color: "#333333", children: [] }
+        ] }, headers })
+
+        const { request_id: requestId, ...body } = await res.json()
+        assert.deepEqual({ status: res.status, body, renamed: round.renamed }, { status: 500, body: { error: "Database error in setTags" }, renamed: true }, mode)
+        const lines = logged.mock.calls.map(call => call.arguments.join(" "))
+        assert.ok(lines.some(line => line.includes(requestId) && line.includes("SQLITE_READONLY_DBMOVED")), lines.join("\n"))
+        // Neither file has any of the three tags.
+        assert.deepEqual({ named: await state(file), old: await state(old) }, before, mode)
+    }
+})
+
+// The file loses its name once the last check before the COMMIT has passed, while the COMMIT waits
+// for a thread of the pool of libuv (a second and more when the pool is busy): here, in the call
+// that asks for the COMMIT, before SQLite runs it. The COMMIT writes into the old file, which no
+// name designates any longer; the check after the COMMIT refuses the success. Rollback journal
+// mode: in WAL mode, the commit goes to the WAL of the name, which the check cannot take back.
+test("POST /api/tags on a database replaced or deleted while its COMMIT waits answers 500", { timeout: 20000 }, async (t) => {
+    let round // the file of the round, what takes its name, and whether the COMMIT has been asked for
+    const run = sqlite.Database.prototype.run
+    t.mock.method(sqlite.Database.prototype, "run", function (sql, ...rest) {
+        if (round && !round.moved && sql === "COMMIT" && this.filename === round.real) {
+            round.moved = true
+            if (round.replacement) fs.renameSync(round.replacement, round.file)
+            else fs.unlinkSync(round.file)
+        }
+        return run.call(this, sql, ...rest)
+    })
+    const logged = t.mock.method(console, "error", () => {})
+    const tagsOf = async (file) => {
+        const db = await openDb(file)
+        try {
+            return await db.all("SELECT id, land_id, name FROM tag ORDER BY id")
+        } finally {
+            await db.close()
+        }
+    }
+
+    for (const [label, code] of [["replaced", "SQLITE_READONLY_DBMOVED"], ["deleted", "ENOENT"]]) {
+        const file = await createEngineDb(app.dataRoot)
+        const headers = await on(file)
+        // A hard link keeps the file that loses its name readable.
+        const old = path.join(app.root, `old-commit-${label}.db`)
+        fs.linkSync(file, old)
+        const before = await tagsOf(file)
+        const replacement = label === "replaced" ? await createEngineDb(app.root) : null
+        const replaced = replacement && await tagsOf(replacement)
+        round = { file, real: fs.realpathSync(file), replacement, moved: false }
+
+        const res = await app.request("/api/tags", { method: "POST", json: { landId: 2, tags: [{ name: "A", color: "#111111", children: [] }] }, headers })
+
+        const body = await res.json()
+        assert.deepEqual({ status: res.status, error: body.error, moved: round.moved }, { status: 500, error: "Database error in setTags", moved: true }, label)
+        // The log names the cause under the id of the answer, never the path of the file; the
+        // transaction, closed by its COMMIT, is not rolled back.
+        const lines = logged.mock.calls.map(call => call.arguments.join(" "))
+        assert.ok(lines.some(line => line.includes(body.request_id) && line.includes(code)), lines.join("\n"))
+        assert.deepEqual(lines.filter(line => line.includes(app.root) || line.includes(fs.realpathSync(app.root)) || line.includes("Annulation")), [], label)
+        // The write stays in the old file; the name keeps the replacement as it came, or nothing.
+        assert.deepEqual(await tagsOf(old), [...before, { id: 5, land_id: 2, name: "A" }], label)
+        assert.deepEqual(replacement ? await tagsOf(file) : fs.existsSync(file), replacement ? replaced : false, label)
+    }
+})
+
 test("requests whose client leaves while they hold the handle give it back", { timeout: 20000 }, async (t) => {
     const file = await createEngineDb(app.dataRoot)
     const headers = await on(file)
     const { handle, reads } = await serverHandle(t, headers)
-    const writes = t.mock.method(sqlite.Database.prototype, "run")
+    const began = transactionSpy(t, handle)
     const closes = t.mock.method(sqlite.Database.prototype, "close")
 
-    // The write lock of another process: the update waits for it, a read goes on.
+    // The write lock of another process: the transaction of the update waits for it, on a
+    // connection of its own, a read goes on.
     const release = await holdLock(t, file)
     // Two requests on one connection, the second one written once the first one waits for the
     // lock, whatever comes before the routes: the answer to the second one waits for the first
     // one. Under Node 20 that answer never hears that the client has left; only the connection
     // does.
     const socket = await writeAtOnce(requestText("POST", "/api/updateTag", headers, { id: 1, name: "Renamed", color: "#00ff00" }))
-    await eventually(() => assert.equal(writes.mock.calls.some(call => call.this === handle && isTagUpdate(call.arguments[0])), true), { timeout: 5000 })
+    await eventually(() => assert.equal(began(), true), { timeout: 5000 })
     socket.write(requestText("GET", "/api/lands", headers))
     // Both requests hold the handle: the update waits for the lock, the lands have been read.
     await eventually(() => {
-        assert.equal(writes.mock.calls.some(call => call.this === handle && isTagUpdate(call.arguments[0])), true)
+        assert.equal(began(), true)
         assert.equal(reads.mock.calls.filter(call => call.this === handle && call.arguments[0] === LANDS).length, 2)
     }, { timeout: 5000 })
     socket.destroy()
@@ -284,15 +404,17 @@ test("requests whose client leaves while they hold the handle give it back", { t
 test("a write whose client leaves while it waits on a replaced database runs to its end, and the old handle closes once, after its answer", { timeout: 20000 }, async (t) => {
     const file = await createEngineDb(app.dataRoot)
     const headers = await on(file)
-    const { handle, reads } = await serverHandle(t, headers)
+    const { handle } = await serverHandle(t, headers)
     const events = recordOrder(t, db => db === handle)
     const errors = t.mock.method(console, "error")
+    const began = transactionSpy(t, handle)
 
-    // A: a write of the tags whose first read waits for the exclusive lock of another process, on
-    // the handle of the file.
+    // A: a write of the tags that holds the handle of the file while its transaction, on a
+    // connection of its own, waits for the exclusive lock of another process. Land 2 has no tag:
+    // the empty tree is its whole tree.
     const release = await holdLock(t, file, "exclusive")
-    const socket = await writeAtOnce(requestText("POST", "/api/tags", { ...headers, "X-Probe": "A" }, { landId: 1, tags: [] }))
-    await eventually(() => assert.equal(reads.mock.calls.some(call => call.this === handle && call.arguments[0] === CURRENT_TAGS), true), { timeout: 5000 })
+    const socket = await writeAtOnce(requestText("POST", "/api/tags", { ...headers, "X-Probe": "A" }, { landId: 2, tags: [] }))
+    await eventually(() => assert.equal(began(), true), { timeout: 5000 })
 
     // The database is replaced by a rename: B, on the new file, retires the handle A holds.
     await replaceByRename(file)
@@ -307,7 +429,7 @@ test("a write whose client leaves while it waits on a replaced database runs to 
     await eventually(() => assert.deepEqual(events, ["answered A", "closed"]), { timeout: 5000 })
     assert.equal((await app.request("/api/lands", { headers })).status, 200)
     assert.deepEqual(events, ["answered A", "closed"])
-    // A wrote into the old file or failed on it, never on a closed handle.
+    // A ran on the old file, never on a closed handle.
     assert.deepEqual(errors.mock.calls.map(call => call.arguments.join(" ")).filter(line => line.includes("SQLITE_MISUSE")), [])
 })
 

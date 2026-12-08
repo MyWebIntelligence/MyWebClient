@@ -8,17 +8,31 @@
 // Si admin.db ne peut pas être ouverte ou initialisée, le serveur s'arrête avec le code 1.
 // Sur SIGTERM (docker stop) ou SIGINT (Ctrl+C), il cesse d'accepter des connexions et laisse finir
 // les requêtes en cours, sans jamais fermer une base sous l'une d'elles. Il sort au plus
-// CLOSE_WAIT_MS (8 s) après le signal : avec le code 0 si toutes ont répondu et que les instructions
-// SQL qu'elles ont mises en file se sont achevées, admin.db fermée en dernier, après les écritures
-// d'un login ; sinon par SIGKILL, après avoir écrit au journal le nombre de bases encore tenues
-// par une requête. Ni une requête sans base, un envoi par exemple, ni une instruction encore en
-// file après la réponse de sa requête n'y comptent ; deleteExpression n'en laisse aucune : elle
-// répond après le COMMIT de sa transaction, tenue sur une connexion qui lui est propre et fermée
-// avant la réponse. Un second signal l'arrête sur-le-champ. Réserve : une écriture de tags qui attend
-// une base verrouillée par un autre programme peut figer la boucle d'événements plus longtemps que
-// DB_BUSY_TIMEOUT_MS, jusqu'à deux fois ce délai environ. Un signal reçu pendant le gel n'est
-// traité qu'au dégel, les 8 s ne courent qu'à partir de là, et un second signal reçu pendant le
-// même gel est perdu.
+// CLOSE_WAIT_MS (8 s) après avoir traité le signal, sous la réserve du gel ci-dessous : avec le code
+// 0 si toutes ont répondu et que les instructions SQL qu'elles ont mises en file se sont achevées,
+// admin.db fermée en dernier, après les écritures d'un login ; sinon par SIGKILL, après avoir écrit
+// au journal le nombre de bases encore tenues par une requête. Ni une requête sans base, un envoi
+// par exemple, ni une instruction encore en file après la réponse de sa requête n'y comptent ;
+// deleteExpression, setTags, deleteTag et updateTag n'en laissent aucune : chacune répond après le
+// COMMIT ou le ROLLBACK de sa transaction, tenue sur une connexion qui lui est propre et fermée
+// avant la réponse. Un second signal l'arrête sur-le-champ.
+// Réserve : les écritures faites sur la connexion partagée d'une base (req.db : saveReadable,
+// setTaggedContent, updateTagContent, deleteTaggedContent, deleteMedia) attendent le verrou de la
+// base en tenant cette connexion quand un autre le tient : un autre programme, ou une transaction
+// du serveur lui-même (setTags par exemple). Qu'une lecture ou une autre de ces écritures demande
+// la connexion pendant cette attente, ce qui dépend de leur ordre d'envoi et varie d'un essai à
+// l'autre, et la boucle d'événements se fige jusqu'à peu après que le verrou est rendu ; s'il ne
+// l'est pas, un peu plus de DB_BUSY_TIMEOUT_MS pour chaque écriture qui attend ainsi, et
+// l'écriture répond 503. Une transaction setTags qui tient le verrou n'achève alors son COMMIT
+// qu'au dégel. Mesuré sous un délai de 2 s, verrou d'un autre programme : une écriture seule,
+// aucun gel ; une écriture et une lecture, 2,1 à 2,2 s dans 5 essais sur 6 ; trois écritures, 4,3
+// à 4,4 s. Sans écriture ni verrou, deux lectures simultanées de l'arbre d'un land de 2500 tags
+// figent aussi la boucle, 0,3 s environ. Un signal reçu pendant un gel n'est traité qu'au dégel,
+// les 8 s ne courent qu'à partir de là, et un second signal reçu pendant le même gel est perdu.
+// Les transactions de withTransaction (deleteExpression, setTags, deleteTag, updateTag) attendent
+// le verrou sur leur propre connexion et ne figent pas la boucle par elles-mêmes : aucun gel
+// mesuré, seules, à plusieurs ou avec des lectures (55 ms au plus entre deux tours d'une
+// minuterie de 10 ms).
 
 import 'dotenv/config' // En premier : .env est lu avant l'évaluation des modules qui lisent process.env
 import fs from 'fs'

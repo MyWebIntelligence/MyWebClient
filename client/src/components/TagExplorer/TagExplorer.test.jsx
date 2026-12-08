@@ -1,9 +1,10 @@
 // Fichier: client/src/components/TagExplorer/TagExplorer.test.jsx
 // Description: Tests de l'arbre des tags rendu sous un contexte simulé : ajout, renommage,
-// déplacement, suppression d'un tag après une confirmation chiffrée, couleur envoyée dans une copie
-// du tag ; chaque changement de l'arbre part au contexte en entier. jsdom n'a pas de canevas, dont
-// le sélecteur de couleur se passe. Le glisser-déposer se simule par ses événements ; le geste réel
-// reste à contrôler dans un navigateur.
+// déplacement, suppression d'un tag par son identifiant et son nom affiché après une confirmation
+// chiffrée par le serveur, couleur envoyée dans une copie du tag ; les autres changements de
+// l'arbre partent au contexte en entier ; les refus sont journalisés. jsdom n'a pas de canevas,
+// dont le sélecteur de couleur se passe. Le glisser-déposer se simule par ses événements ; le
+// geste réel reste à contrôler dans un navigateur.
 
 import React from 'react'
 import {act, createEvent, fireEvent, wait} from '@testing-library/react'
@@ -16,8 +17,13 @@ const TAGS = [
     ]},
     {id: 4, name: 'Themes', color: '#999999', children: []},
 ]
-// Two contents under Actors, one of them through Institutions, one under Themes
-const CONTENTS = [{id: 11, tag_id: 1}, {id: 12, tag_id: 2}, {id: 13, tag_id: 4}]
+// What POST /api/deleteTag counts for each tag, with or without dryRun: Actors goes with
+// Institutions and two contents, one of them through Institutions; Themes with one content
+const COUNTS = {
+    1: {deletedTags: 2, deletedTaggedContent: 2},
+    2: {deletedTags: 1, deletedTaggedContent: 1},
+    4: {deletedTags: 1, deletedTaggedContent: 1},
+}
 
 const getContext = HTMLCanvasElement.prototype.getContext
 beforeAll(() => {
@@ -36,10 +42,10 @@ afterEach(() => {
 })
 
 const clone = value => JSON.parse(JSON.stringify(value))
-const render = () => renderWithContext(<TagExplorer/>, {
-    tags: clone(TAGS),
+const render = (tags = TAGS) => renderWithContext(<TagExplorer/>, {
+    tags: clone(tags),
     currentLand: {id: 1},
-    readTaggedContent: vi.fn(() => Promise.resolve(CONTENTS)),
+    deleteTag: vi.fn(id => Promise.resolve(COUNTS[id])),
 })
 // The control of a row, by its icon, in the order of the rows: Actors, Institutions, Themes
 const controls = (container, icon) => [...container.querySelectorAll(`.TagExplorer-nodeControl .${icon}`)]
@@ -119,8 +125,12 @@ test('add child and toggle send the whole tree', async () => {
     })
 })
 
-test('remove goes through count confirmation', async () => {
-    const {container, context} = render()
+test('remove deletes the row tag by id after the server count, and reloads the tree for an unsaved tag', async () => {
+    // Themes, open, holds a tag just added, which the server has not saved yet
+    const {container, context} = render([
+        TAGS[0],
+        {...TAGS[1], expanded: true, children: [{name: 'New tag', color: '#007bff', children: []}]},
+    ])
 
     // The button of a child row removes that child only
     await act(async () => {
@@ -128,12 +138,27 @@ test('remove goes through count confirmation', async () => {
         await flushPromises()
     })
 
-    expect(context().readTaggedContent.mock.calls).toEqual([[{landId: 1}]])
+    // The count of the server, the question, then the deletion by id; the name on the row goes
+    // with the count and with the deletion
+    expect(context().deleteTag.mock.calls).toEqual([[2, {name: 'Institutions', dryRun: true}], [2, {name: 'Institutions'}]])
     expect(window.confirm.mock.calls).toEqual([['Delete tag "Institutions"? 1 tagged content will be deleted.']])
-    expect(context().setTags.mock.calls.map(([tags]) => shape(tags))).toEqual([[[1, []], [4, []]]])
+    expect(window.confirm.mock.invocationCallOrder[0]).toBeLessThan(context().deleteTag.mock.invocationCallOrder[1])
+    expect(context().setTags).not.toHaveBeenCalled()
+    expect(context().getTags).not.toHaveBeenCalled()
+
+    // The unsaved tag, last row: no id to delete by, the tree of the land comes back
+    await act(async () => {
+        fireEvent.click(controls(container, 'fa-minus-circle')[3])
+        await flushPromises()
+    })
+
+    expect(context().getTags.mock.calls).toEqual([[1]])
+    expect(context().deleteTag).toHaveBeenCalledTimes(2)
+    expect(window.confirm).toHaveBeenCalledTimes(1)
+    expect(context().setTags).not.toHaveBeenCalled()
 })
 
-test('tag removal states the count then saves the tree without the tag', async () => {
+test('tag removal states the server count then deletes the tag by id without saving the tree', async () => {
     const {container, context} = render()
 
     await act(async () => {
@@ -141,10 +166,12 @@ test('tag removal states the count then saves the tree without the tag', async (
         await flushPromises()
     })
 
-    expect(context().readTaggedContent.mock.calls).toEqual([[{landId: 1}]])
     expect(window.confirm.mock.calls).toEqual([['Delete tag "Actors" and its 1 subtag? 2 tagged contents will be deleted.']])
-    // Actors goes with its child; Themes stays
-    expect(context().setTags.mock.calls.map(([tags]) => tags.map(tag => tag.id))).toEqual([[4]])
+    // Actors goes by its id and its name alone, its child with it on the server; no tree is sent,
+    // and the contents of the land are not read
+    expect(context().deleteTag.mock.calls).toEqual([[1, {name: 'Actors', dryRun: true}], [1, {name: 'Actors'}]])
+    expect(context().setTags).not.toHaveBeenCalled()
+    expect(context().readTaggedContent).not.toHaveBeenCalled()
 })
 
 test('declined tag removal saves nothing', async () => {
@@ -157,6 +184,8 @@ test('declined tag removal saves nothing', async () => {
     })
 
     expect(window.confirm.mock.calls).toEqual([['Delete tag "Themes"? 1 tagged content will be deleted.']])
+    // The count only: no deletion, no tree sent
+    expect(context().deleteTag.mock.calls).toEqual([[4, {name: 'Themes', dryRun: true}]])
     expect(context().setTags).not.toHaveBeenCalled()
 })
 
@@ -183,14 +212,32 @@ test('tag color is sent in a copy of the tag', async () => {
 test('failed tag writes are logged', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const refusal = status => Object.assign(new Error(`Request failed with status code ${status}`), {response: {status: status}})
-    const {container, context} = renderWithContext(<TagExplorer/>, {
+    const {container, getByText, getByLabelText, context} = renderWithContext(<TagExplorer/>, {
         tags: clone(TAGS),
         currentLand: {id: 1},
-        readTaggedContent: vi.fn(() => Promise.resolve(CONTENTS)),
-        setTags: vi.fn(() => Promise.reject(refusal(503))),
+        // The tree refused, as Context.setTags rejects once it has reloaded the tree: a plain
+        // function, since a vi.fn handles the rejection it returns, and vitest would then report
+        // no unhandled rejection
+        setTags: () => Promise.reject(refusal(409)),
+        // The count answers, the deletion fails
+        deleteTag: vi.fn((id, options) => options && options.dryRun ? Promise.resolve(COUNTS[id]) : Promise.reject(refusal(503))),
         updateTag: vi.fn(() => Promise.reject(refusal(404))),
     })
 
+    // Each gesture that sends the whole tree: add, add child under Themes, rename on blur, move,
+    // toggle
+    fireEvent.click(getByText('Add new'))
+    fireEvent.click(controls(container, 'fa-plus-circle')[2])
+    const field = container.querySelectorAll('.TagTree-name')[1]
+    fireEvent.change(field, {target: {value: 'Institutions publiques'}})
+    fireEvent.blur(field)
+    startDrag(container.querySelectorAll('.TagTree-handle')[2])
+    fireEvent.dragOver(container.querySelector('.TagTree-gap'))
+    fireEvent.drop(container.querySelector('.TagTree-gap'))
+    fireEvent.click(getByLabelText('Collapse'))
+    await act(async () => {
+        await flushPromises()
+    })
     await act(async () => {
         fireEvent.click(controls(container, 'fa-minus-circle')[2])
         await flushPromises()
@@ -208,6 +255,11 @@ test('failed tag writes are logged', async () => {
     // l'interface journalise
     const logged = console.error.mock.calls.filter(([message]) => !String(message).startsWith('Warning: '))
     expect(logged.map(([message, error]) => [message, error.response.status])).toEqual([
+        ['Failed to save tags', 409],
+        ['Failed to save tags', 409],
+        ['Failed to save tags', 409],
+        ['Failed to save tags', 409],
+        ['Failed to save tags', 409],
         ['Failed to delete tag #4', 503],
         ['Failed to update tag #4', 404],
     ])

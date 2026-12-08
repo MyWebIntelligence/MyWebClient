@@ -17,7 +17,7 @@ export const REQUEST_FUNCTIONS = [
     'setDb', 'getLand', 'getExpressions', 'getDomain', 'getExpression', 'deleteExpression',
     'getPrevExpression', 'getNextExpression', 'getReadable', 'saveReadable', 'getTags', 'setTags',
     'updateTag', 'getTaggedContent', 'getAllTaggedContent', 'readTaggedContent', 'deleteTaggedContent',
-    'tagContent', 'updateTagContent', 'deleteMedia', 'countExpressionDeletion',
+    'tagContent', 'updateTagContent', 'deleteMedia', 'countExpressionDeletion', 'deleteTag',
 ]
 
 /**

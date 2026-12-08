@@ -9,6 +9,7 @@
 import crypto from "crypto" // Pour l'identifiant d'une réponse d'erreur
 import Mercury from "@postlight/mercury-parser" // Utilisé pour extraire le contenu "lisible" d'URLs
 import { connectDatabase, withTransaction } from "./databases.js"
+import { validateTagFields, validateTagTree } from "./annotationRules.js"
 
 // La base de chaque requête est `req.db`, posée par le middleware selectDatabase de databases.js
 // d'après l'en-tête X-MWI-Database : la connexion de la base que la requête nomme, partagée par
@@ -202,6 +203,43 @@ const EXPRESSION_DEPENDENTS = {
     taggedcontent: ['expression_id'],
     media: ['expression_id'],
     expressionlink: ['source_id', 'target_id'],
+}
+
+// Tables dont une ligne dépend d'un tag, et leurs colonnes qui le désignent : une suppression de
+// tag compte sur la cascade de chacune de ces clés pour emporter ses sous-tags et leurs contenus
+// tagués (CLI-030).
+const TAG_DEPENDENTS = {
+    tag: ['parent_id'],
+    taggedcontent: ['tag_id'],
+}
+
+// Un nœud de l'arbre des tags sans identifiant (absent ou null) est une création ; tout autre
+// identifiant, 0 ou "" compris, désigne un tag existant (règle de validateTagTree)
+const isNewTag = node => node.id === undefined || node.id === null
+
+/**
+ * Parcourt un arbre de tags validé en préordre : un nœud, puis ses enfants, dans l'ordre de
+ * l'arbre ; sans récursion, comme validateTagTree. Chaque étape rend `{node, index, parent}`, où
+ * `index` est le rang du nœud parmi ses frères et `parent` l'étape de son parent (null au premier
+ * niveau). Les enfants d'un nœud ne sont lus qu'une fois son étape traitée : le traitement peut
+ * poser sur l'étape ce que ses enfants liront, l'identifiant d'un tag inséré par exemple.
+ * @param {Array} tags - L'arbre : la liste des tags de premier niveau.
+ */
+function* tagNodes(tags) {
+    const pending = []
+    const push = (list, parent) => {
+        for (let index = list.length - 1; index >= 0; index -= 1) {
+            pending.push({ node: list[index], index, parent })
+        }
+    }
+    push(tags, null)
+    while (pending.length > 0) {
+        const entry = pending.pop()
+        yield entry
+        if (Array.isArray(entry.node.children)) {
+            push(entry.node.children, entry)
+        }
+    }
 }
 
 // Réponse d'une requête que la base, ou l'analyse d'une page par Mercury, a fait échouer : 503 quand
@@ -699,6 +737,9 @@ const DataQueries = {
             return tree
         }
 
+        // Les tags du land qu'aucune racine n'atteint (cycle, parent absent, parent d'un autre land)
+        // viennent au premier niveau, après les racines, sans parent : l'arbre que l'interface
+        // renvoie les porte alors tous, et son enregistrement leur donne le parent qu'il montre.
         const sql = `WITH RECURSIVE tagPath(id, name, path, parent_id, sorting, color, land_id_rec) AS (
             SELECT id, name, name, parent_id, sorting, color, land_id
             FROM tag
@@ -709,10 +750,16 @@ const DataQueries = {
             JOIN tagPath AS tp ON t.parent_id = tp.id
             WHERE t.land_id = ?
         )
-        SELECT t.*, tp.path FROM tag AS t JOIN tagPath AS tp ON tp.id = t.id WHERE t.land_id = ? ORDER BY t.parent_id, t.sorting`;
+        SELECT id, land_id, parent_id, name, sorting, color, path FROM (
+            SELECT t.id, t.land_id, t.parent_id, t.name, t.sorting, t.color, tp.path, 0 AS unreached
+            FROM tag AS t JOIN tagPath AS tp ON tp.id = t.id WHERE t.land_id = ?
+            UNION ALL
+            SELECT t.id, t.land_id, NULL, t.name, t.sorting, t.color, t.name, 1
+            FROM tag AS t WHERE t.land_id = ? AND t.id NOT IN (SELECT id FROM tagPath)
+        ) ORDER BY parent_id, unreached, sorting, id`;
 
 
-        db.all(sql, [landId, landId, landId], (err, rows) => { 
+        db.all(sql, [landId, landId, landId, landId], (err, rows) => {
             if (err) {
                 console.error("Error in getTags query:", err.message);
                 sendDbError(res, err, "Database error in getTags");
@@ -722,8 +769,31 @@ const DataQueries = {
         })
     }),
 
+    /**
+     * API Route: POST /api/tags
+     * Enregistre l'arbre des tags d'un land dans une transaction (withTransaction), et répond après
+     * sa validation. L'arbre passe par validateTagTree (annotationRules.js) : les règles de
+     * structure d'abord, avant toute connexion, puis dans la transaction les règles de champ, avec
+     * les noms et couleurs stockés des tags du land. Comme pour POST /api/updateTag, un nom ou une
+     * couleur égal à la valeur stockée du tag de même identifiant passe sans contrôle ; un tag neuf
+     * et une valeur qui change sont contrôlés. Si l'arbre enfreint une règle, rien n'est écrit
+     * (400). L'arbre doit aussi porter exactement les identifiants des tags du land, ni plus ni
+     * moins, sinon rien n'est écrit (409) : un tag absent de l'arbre n'est plus supprimé (CLI-030),
+     * et un identifiant étranger au land n'est ni recréé ni modifié. Un nœud sans identifiant est
+     * une création. Les nœuds s'écrivent en séquence, un nœud avant ses enfants : UPDATE d'un tag
+     * existant, INSERT d'un tag neuf, dont l'identifiant devient le parent de ses enfants
+     * (CLI-031). Aucun DELETE. Limite : un arbre périmé qui porte les mêmes identifiants réécrit
+     * encore noms, couleurs, parents et rangs.
+     * @param {object} req - L'objet requête Express. `req.body.landId` : le land ; `req.body.tags` :
+     * la liste des tags de premier niveau, chacun `{id, name, color, children}`, `id` absent ou null
+     * pour une création.
+     * @param {object} res - L'objet réponse Express. Retourne `true` après la validation. 400 pour un
+     * corps mal formé, avec `errors`, les erreurs de validateTagTree, 20 au plus ; 409 si l'arbre
+     * ne porte pas exactement les tags du land, avec `missing`, les tags du land absents de
+     * l'arbre, et `unknown`, les identifiants de l'arbre étrangers au land ; 503 si un autre
+     * processus tient la base au-delà de DB_BUSY_TIMEOUT_MS, 500 sinon.
+     */
     setTags: (req, res) => dbCheck(res, () => {
-        const db = req.db
         if (!req.body.landId || !req.body.tags) {
             console.error("Missing landId or tags for setTags");
             res.status(400).json({ error: "Missing required parameters: landId and tags" });
@@ -735,85 +805,73 @@ const DataQueries = {
             res.status(400).json({ error: "Invalid parameter: landId must be a number" });
             return;
         }
+        const tags = req.body.tags;
+        // Les règles de structure seules : les règles de champ attendent les valeurs stockées
+        const structureErrors = validateTagTree(tags, null);
+        if (structureErrors.length > 0) {
+            console.error(`Invalid tag tree for setTags: ${structureErrors.length} error(s)`);
+            res.status(400).json({ error: "Invalid tag tree", errors: structureErrors });
+            return;
+        }
 
-        db.all('SELECT id FROM tag WHERE land_id = ?', [landId], (err, currentDbRows) => {
-            if (err) {
-                console.error("Error fetching current tags in setTags:", err.message);
-                sendDbError(res, err, "Database error fetching current tags");
-                return;
+        withTransaction(req, async ({ run, all }) => {
+            const rows = await all('SELECT id, name, color FROM tag WHERE land_id = ? ORDER BY id', [landId]);
+            const errors = validateTagTree(tags, new Map(rows.map(row => [row.id, row])));
+            if (errors.length > 0) {
+                console.error(`Invalid tag tree for setTags: ${errors.length} error(s)`);
+                return { status: 400, body: { error: "Invalid tag tree", errors } };
+            }
+            const known = rows.map(row => row.id);
+            const given = [];
+            for (const { node } of tagNodes(tags)) {
+                if (!isNewTag(node)) given.push(node.id);
+            }
+            const knownIds = new Set(known);
+            const givenIds = new Set(given);
+            const missing = known.filter(id => !givenIds.has(id));
+            const unknown = given.filter(id => !knownIds.has(id));
+            if (missing.length > 0 || unknown.length > 0) {
+                return { status: 409, body: { error: "The tree does not carry exactly the tags of the land: reload it", missing, unknown } };
             }
 
-            // Préparées une fois la lecture faite : une lecture refusée ne laisse aucune instruction
-            // préparée, qui empêcherait la fermeture de la connexion (SQLITE_BUSY)
-            const insert = db.prepare("INSERT INTO tag (land_id, parent_id, name, sorting, color) VALUES (?, ?, ?, ?, ?)")
-            const update = db.prepare("UPDATE tag SET parent_id = ?, name = ?, sorting = ?, color = ? WHERE id = ?")
-            const remove = db.prepare("DELETE FROM tag WHERE id = ?")
-
-            const prevIndex = currentDbRows.map(row => row.id)
-            let nextIndex = [] // Doit être let pour être modifiable
-            
-            const processTagsRecursive = (tags, parentId) => {
-                tags.forEach((tag, index) => {
-                    let currentTagId = tag.id; 
-                    const tagData = [
-                        landId,
-                        parentId,
-                        tag.name,
-                        index, 
-                        tag.color
-                    ];
-
-                    if (currentTagId && prevIndex.includes(currentTagId)) { 
-                        update.run([...tagData.slice(1), currentTagId], function(updateErr) { 
-                            if (updateErr) console.error("Error updating tag:", updateErr.message, tag);
-                        });
-                        nextIndex.push(currentTagId);
-                    } else { 
-                        insert.run(tagData, function(insertErr) {
-                            if (insertErr) console.error("Error inserting tag:", insertErr.message, tag);
-                            else if (this.lastID) {
-                                currentTagId = this.lastID; // Mettre à jour currentTagId pour les enfants
-                                nextIndex.push(this.lastID);
-                            }
-                        });
-                    }
-                    if (tag.children && tag.children.length > 0) {
-                        processTagsRecursive(tag.children, currentTagId); 
-                    }
-                });
-            };
-            
-            db.serialize(() => {
-                db.run("BEGIN TRANSACTION");
-                processTagsRecursive(req.body.tags, null);
-
-                insert.finalize(err => { if(err) console.error("Finalize insert error:", err.message)});
-                update.finalize(err => { if(err) console.error("Finalize update error:", err.message)});
-
-                const deletions = prevIndex.filter(id => !nextIndex.includes(id));
-                deletions.forEach(id => {
-                    remove.run([id], function(removeErr) {
-                        if (removeErr) console.error("Error removing tag:", removeErr.message, id);
-                    });
-                });
-                remove.finalize(err => { if(err) console.error("Finalize remove error:", err.message)});
-                
-                db.run("COMMIT", commitErr => {
-                    if (commitErr) {
-                        console.error("Error committing setTags transaction:", commitErr.message);
-                        db.run("ROLLBACK"); 
-                        sendDbError(res, commitErr, "Database error committing tags");
-                    } else {
-                        res.json(true);
-                    }
-                });
-            });
-        })
+            // Un nœud avant ses enfants : l'identifiant de chaque tag est connu quand ses enfants
+            // s'écrivent
+            for (const entry of tagNodes(tags)) {
+                const { node, index, parent } = entry;
+                const parentId = parent === null ? null : parent.id;
+                if (isNewTag(node)) {
+                    entry.id = (await run('INSERT INTO tag (land_id, parent_id, name, sorting, color) VALUES (?, ?, ?, ?, ?)', [landId, parentId, node.name, index, node.color])).lastID;
+                } else {
+                    await run('UPDATE tag SET parent_id = ?, name = ?, sorting = ?, color = ? WHERE id = ?', [parentId, node.name, index, node.color, node.id]);
+                    entry.id = node.id;
+                }
+            }
+            return { status: 200, body: true };
+        }).then(
+            // La connexion de la transaction est fermée : la réponse part après la dernière instruction
+            ({ status, body }) => res.status(status).json(body),
+            err => sendDbError(res, err, "Database error in setTags")
+        );
     }),
 
+    /**
+     * API Route: POST /api/updateTag
+     * Renomme et recolore un tag dans une transaction (withTransaction), et répond après sa
+     * validation : le nom et la couleur stockés se lisent sur la connexion de la transaction, qui
+     * attend son tour dans la file du fichier, et jamais sur la connexion partagée. Un tag absent
+     * répond 404. Nom et couleur passent ensuite par validateTagFields (annotationRules.js), mais
+     * seul un champ qui change est contrôlé : une valeur égale à celle qu'a le tag passe telle
+     * quelle, pour qu'un nom ou une couleur qu'une version antérieure a laissés invalides se
+     * réparent un champ à la fois. Une valeur qui change et enfreint une règle fait refuser
+     * l'écriture (400). La couleur s'enregistre telle qu'elle est reçue.
+     * @param {object} req - L'objet requête Express. `req.body` : `{id, name, color}`.
+     * @param {object} res - L'objet réponse Express. Retourne `true`. 400 pour un paramètre absent ou
+     * mal formé, avec `errors` pour le nom et la couleur ; 404 si le tag n'existe pas, avant tout
+     * contrôle des champs ; 503 si un autre processus tient la base au-delà de DB_BUSY_TIMEOUT_MS,
+     * 500 sinon.
+     */
     updateTag: (req, res) => dbCheck(res, () => {
-        const db = req.db
-        if (!req.body.id || req.body.name === undefined || req.body.color === undefined) { 
+        if (!req.body.id || req.body.name === undefined || req.body.color === undefined) {
             console.error("Missing parameters for updateTag");
             res.status(400).json({ error: "Missing required parameters: id, name, and color" });
             return;
@@ -825,19 +883,131 @@ const DataQueries = {
             return;
         }
 
-        const sql = `UPDATE tag SET name  = ?, color = ? WHERE id = ?`
-        db.run(sql, [req.body.name, req.body.color, tagId], function(err) {
-            if (err) {
-                console.error("Error in updateTag query:", err.message);
-                sendDbError(res, err, "Database error in updateTag");
-            } else if (this.changes === 0) {
+        withTransaction(req, async ({ run, get }) => {
+            const stored = await get('SELECT name, color FROM tag WHERE id = ?', [tagId]);
+            if (!stored) {
                 console.warn(`No tag found with id ${tagId} to update.`);
-                res.status(404).json({ error: `Tag with id ${tagId} not found.` });
+                return { status: 404, body: { error: `Tag with id ${tagId} not found.` } };
             }
-            else {
-                res.json(true);
+            // Chaque règle porte le nom de son champ
+            const errors = validateTagFields({ name: req.body.name, color: req.body.color })
+                .filter(error => req.body[error.rule] !== stored[error.rule]);
+            if (errors.length > 0) {
+                console.error("Invalid fields for updateTag:", errors.map(error => error.rule).join(", "));
+                return { status: 400, body: { error: "Invalid tag fields", errors } };
             }
-        })
+
+            await run('UPDATE tag SET name = ?, color = ? WHERE id = ?', [req.body.name, req.body.color, tagId]);
+            return { status: 200, body: true };
+        }).then(
+            // La connexion de la transaction est fermée : la réponse part après la dernière instruction
+            ({ status, body }) => res.status(status).json(body),
+            err => sendDbError(res, err, "Database error in updateTag")
+        );
+    }),
+
+    /**
+     * API Route: POST /api/deleteTag
+     * Supprime un tag, ses sous-tags et leurs contenus tagués dans une transaction
+     * (withTransaction), et répond après sa validation. Un seul DELETE, sur le tag désigné :
+     * sous-tags et contenus tagués partent par les cascades du schéma. Celles de tag.parent_id et
+     * de taggedcontent.tag_id sont contrôlées d'abord ; s'il en manque une, rien n'est supprimé
+     * (409). Le tag doit porter le nom que l'interface montre, comparé tel quel : un identifiant
+     * repris par un autre tag après une suppression (la table tag n'a pas AUTOINCREMENT) fait
+     * refuser le décompte comme la suppression (409). Le sous-arbre se lit par une requête
+     * récursive, à toute profondeur : ce sont les tags que la cascade emporte. Après le DELETE,
+     * aucune ligne de tag ni de taggedcontent ne doit plus désigner un tag du sous-arbre, sinon tout
+     * est annulé.
+     * @param {object} req - L'objet requête Express. `req.body.id` : l'identifiant du tag ;
+     * `req.body.name` : son nom, tel que l'interface le montre ; `req.body.dryRun` : true pour le
+     * seul décompte, sans rien écrire.
+     * @param {object} res - L'objet réponse Express. Retourne `{deletedTags, deletedTaggedContent}`,
+     * le nombre de tags du sous-arbre, le tag désigné compris, et celui de leurs contenus tagués.
+     * 400 pour un identifiant, un nom ou un dryRun absents ou mal formés, 404 si le tag n'existe
+     * pas, 409 sans les cascades ou si le tag porte un autre nom, 503 si un autre processus tient la
+     * base au-delà de DB_BUSY_TIMEOUT_MS, 500 sinon.
+     */
+    deleteTag: (req, res) => dbCheck(res, () => {
+        if (req.body.id === undefined) {
+            console.error("Missing id for deleteTag");
+            res.status(400).json({ error: "Missing required parameter: id" });
+            return;
+        }
+        // Un seul identifiant : un tableau est refusé, il ne se lit pas comme son premier élément
+        const tagId = positiveId(req.body.id);
+        if (tagId === null) {
+            console.error("Invalid id for deleteTag:", req.body.id);
+            res.status(400).json({ error: "Invalid parameter: id must be a positive integer" });
+            return;
+        }
+        const name = req.body.name;
+        if (name === undefined) {
+            console.error("Missing name for deleteTag");
+            res.status(400).json({ error: "Missing required parameter: name" });
+            return;
+        }
+        if (typeof name !== 'string') {
+            console.error("Invalid name for deleteTag:", name);
+            res.status(400).json({ error: "Invalid parameter: name must be a string" });
+            return;
+        }
+        // Un décompte demandé par autre chose qu'un booléen n'est jamais lu comme une suppression
+        if (req.body.dryRun !== undefined && typeof req.body.dryRun !== 'boolean') {
+            console.error("Invalid dryRun for deleteTag:", req.body.dryRun);
+            res.status(400).json({ error: "Invalid parameter: dryRun must be a boolean" });
+            return;
+        }
+        const dryRun = req.body.dryRun === true;
+
+        withTransaction(req, async ({ run, get, all }) => {
+            // E4 : sans cascade sur l'une de ces clés, le DELETE échouerait, ou laisserait des
+            // sous-tags et des contenus tagués orphelins si la clé n'est pas déclarée
+            const withoutCascade = [];
+            for (const [table, columns] of Object.entries(TAG_DEPENDENTS)) {
+                const keys = await all(`PRAGMA foreign_key_list(${table})`);
+                const cascades = column => keys.some(key => key.from === column && key.table.toLowerCase() === 'tag' && key.on_delete === 'CASCADE');
+                if (!columns.every(cascades)) withoutCascade.push(table);
+            }
+            if (withoutCascade.length > 0) {
+                return { status: 409, body: { error: `Deletion refused: the foreign keys of ${withoutCascade.join(', ')} to tag are not ON DELETE CASCADE` } };
+            }
+
+            // UNION et non UNION ALL : un cycle de parent_id ne relance pas la récursion
+            const subtree = (await all(`WITH RECURSIVE subtree(id) AS (
+                SELECT id FROM tag WHERE id = ?
+                UNION
+                SELECT tag.id FROM tag JOIN subtree ON tag.parent_id = subtree.id
+            )
+            SELECT id FROM subtree ORDER BY id`, [tagId])).map(row => row.id);
+            if (subtree.length === 0) {
+                return { status: 404, body: { error: `Tag with id ${tagId} not found.` } };
+            }
+            const stored = (await get('SELECT name FROM tag WHERE id = ?', [tagId])).name;
+            if (stored !== name) {
+                return { status: 409, body: { error: `Tag with id ${tagId} is named ${JSON.stringify(stored)}, not ${JSON.stringify(name)}: reload the tags` } };
+            }
+            const subtreePlaceholders = placeholders(subtree);
+            const tagged = await get(`SELECT COUNT(*) AS n FROM taggedcontent WHERE tag_id IN (${subtreePlaceholders})`, subtree);
+            const counts = { deletedTags: subtree.length, deletedTaggedContent: tagged.n };
+            if (dryRun) {
+                return { status: 200, body: counts };
+            }
+
+            await run('DELETE FROM tag WHERE id = ?', [tagId]);
+            for (const [table, columns] of Object.entries(TAG_DEPENDENTS)) {
+                const where = columns.map(column => `${column} IN (${subtreePlaceholders})`).join(' OR ');
+                const left = await get(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`, columns.flatMap(() => subtree));
+                if (left.n > 0) {
+                    throw new Error(`${left.n} row(s) of ${table} still point to a deleted tag`);
+                }
+            }
+            console.log(`Deleted ${counts.deletedTags} tag(s) and ${counts.deletedTaggedContent} tagged content(s)`);
+            return { status: 200, body: counts };
+        }).then(
+            // La connexion de la transaction est fermée : la réponse part après la dernière instruction
+            ({ status, body }) => res.status(status).json(body),
+            err => sendDbError(res, err, "Database error in deleteTag")
+        );
     }),
 
     getTaggedContent: (req, res) => dbCheck(res, () => {

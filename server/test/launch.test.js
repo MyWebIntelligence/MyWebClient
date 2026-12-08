@@ -408,9 +408,10 @@ test("answers a write in flight on SIGTERM, then exits with code 0", async (t) =
         const connected = await postOnItsOwnConnection(at, "/api/connect", headers, { db: "engine.db" })
         assert.deepEqual(connected, { status: 200, body: { database: "engine.db" } })
 
-        // The first read of the write waits for the exclusive lock of another process.
+        // The transaction of the write waits for the exclusive lock of another process. Land 2 has
+        // no tag: the empty tree is its whole tree.
         const release = await holdLock(t, file, "exclusive")
-        const write = postOnItsOwnConnection(at, "/api/tags", headers, { landId: 1, tags: [] })
+        const write = postOnItsOwnConnection(at, "/api/tags", headers, { landId: 2, tags: [] })
         await eventually(() => assert.match(run.stdout, /Setting tags/), { timeout: 5000 })
         run.child.kill("SIGTERM")
         // The server no longer takes connections: it has received the signal.
@@ -473,9 +474,10 @@ const launchOnEngineDb = async (name, { env = {}, connect = true } = {}) => {
 test("stays up when the client of a write on a replaced database leaves, then exits with code 0 on SIGTERM", async (t) => {
     const { run, at, file, headers } = await launchOnEngineDb("data-replaced-left")
     try {
-        // The first read of the write waits for the exclusive lock of another process.
+        // The transaction of the write, on a connection of its own to the file, waits for the
+        // exclusive lock of another process. The write adds a tag to land 2, which has none.
         const release = await holdLock(t, file, "exclusive")
-        const write = postThenLeave(at, "/api/tags", headers, { landId: 1, tags: [] })
+        const write = postThenLeave(at, "/api/tags", headers, { landId: 2, tags: [{ name: "Never written", color: "#123456", children: [] }] })
         await eventually(() => assert.match(run.stdout, /Setting tags/), { timeout: 5000 })
         // The database is replaced by a rename: a read on the new file retires the handle the
         // write holds.
@@ -484,13 +486,14 @@ test("stays up when the client of a write on a replaced database leaves, then ex
         fs.renameSync(replacement, file)
         assert.equal(await getOnItsOwnConnection(at, "/api/lands", headers), 200)
         // The client of the write leaves, then the lock is released: the write goes on, on the old
-        // file, where SQLite refuses to delete the four tags of the land.
+        // file, where SQLite refuses to insert the tag; the transaction is rolled back and the
+        // refusal answered to a client that is gone.
         write.leave()
         assert.equal(await write.left, "ECONNRESET")
         assert.equal(await release(), 0)
-        await eventually(() => assert.equal(run.stderr.match(/Error removing tag: SQLITE_READONLY/g)?.length, 4), { timeout: 5000 })
+        await eventually(() => assert.equal(run.stderr.match(/Database error in setTags \(requête [^)]*\): SQLITE_READONLY/g)?.length, 1), { timeout: 5000 })
 
-        // The server is still up once the write has reached its commit.
+        // The server is still up once the write has answered.
         assert.equal(await getOnItsOwnConnection(at, "/api/lands", headers), 200)
         assert.equal(run.child.exitCode, null, run.stderr)
         // The shutdown waits for the write to answer: the exit code tells that nothing failed
@@ -505,10 +508,11 @@ test("stays up when the client of a write on a replaced database leaves, then ex
 test("makes a write whose client has left after SIGTERM, then exits with code 0", async (t) => {
     const { run, at, file, headers } = await launchOnEngineDb("data-left-on-sigterm")
     try {
-        // The first read of the write waits for the exclusive lock of another process.
+        // The transaction of the write waits for the exclusive lock of another process. The write
+        // adds a tag to land 2, which has none.
         const release = await holdLock(t, file, "exclusive")
         const tag = { name: "Written after SIGTERM", color: "#123456", children: [] }
-        const write = postThenLeave(at, "/api/tags", headers, { landId: 1, tags: [tag] })
+        const write = postThenLeave(at, "/api/tags", headers, { landId: 2, tags: [tag] })
         await eventually(() => assert.match(run.stdout, /Setting tags/), { timeout: 5000 })
         run.child.kill("SIGTERM")
         // The server no longer takes connections: it has received the signal.
@@ -522,7 +526,7 @@ test("makes a write whose client has left after SIGTERM, then exits with code 0"
         // The write was made, in the database that was never replaced.
         const db = await openDb(file)
         try {
-            assert.deepEqual(await db.all("SELECT name, color FROM tag WHERE land_id = 1"), [{ name: tag.name, color: tag.color }])
+            assert.deepEqual(await db.all("SELECT name, color FROM tag WHERE land_id = 2"), [{ name: tag.name, color: tag.color }])
         } finally {
             await db.close()
         }

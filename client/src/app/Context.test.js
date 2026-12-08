@@ -577,6 +577,117 @@ test('updateTag skips unsaved tag', async () => {
     expect(http.get).not.toHaveBeenCalled()
 })
 
+test('deleteTag posts id then reloads tags and tagged content', async () => {
+    const context = await connect()
+    // An expression open, the panel of the tagged contents of the land open, a tag filter in place,
+    // as the selector of TaggedContent sets it: the id in a string
+    context().getExpression(7)
+    context().getAllTaggedContent({landId: 1})
+    context().setTagFilter('1')
+    await flushPromises()
+    http.get.mockClear()
+    // The tree of the server once child is deleted
+    let stored = [{...clone(TREE)[0], children: []}]
+    http.get.mockImplementation(route({...engine(), '/api/tags': () => reply(clone(stored))}))
+    http.post.mockImplementation(route({'/api/deleteTag': () => reply({deletedTags: 1, deletedTaggedContent: 1})}))
+
+    await expect(context().deleteTag(2, {name: 'child'})).resolves.toEqual({deletedTags: 1, deletedTaggedContent: 1})
+
+    // The id and the name shown: the tree is not sent
+    expect(http.post.mock.calls).toEqual([['/api/deleteTag', {id: 2, name: 'child'}]])
+    // The tree, then each list of tagged contents in view, under the tag filter in place, which
+    // still designates a tag of the tree
+    expect(gets()).toEqual([
+        '/api/tags?landId=1',
+        '/api/taggedContent?expressionId=7&tagId=1',
+        '/api/taggedContent?landId=1&tagId=1',
+    ])
+    expect(context().currentTagFilter).toBe('1')
+
+    // The filter on the tag deleted: once the tree is reloaded, the filter goes, and the lists of
+    // tagged contents come back without it
+    http.get.mockClear()
+    http.post.mockClear()
+    stored = []
+    // The tree in place when each list of tagged contents is asked
+    const treeWhenAsked = []
+    http.get.mockImplementation(route({
+        ...engine(),
+        '/api/tags': () => reply(clone(stored)),
+        '/api/taggedContent': () => {
+            treeWhenAsked.push(clone(context().tags))
+            return reply(clone(TAGGED))
+        },
+    }))
+
+    await context().deleteTag(1, {name: 'parent'})
+
+    expect(http.post.mock.calls).toEqual([['/api/deleteTag', {id: 1, name: 'parent'}]])
+    expect(gets()).toEqual([
+        '/api/tags?landId=1',
+        '/api/taggedContent?expressionId=7',
+        '/api/taggedContent?landId=1',
+    ])
+    // Each list is asked once the tree of the server is in place
+    expect(treeWhenAsked).toEqual([[], []])
+    expect(context().currentTagFilter).toBeNull()
+
+    // No expression open, the panel closed, no filter: the tree only
+    context().getExpression(null)
+    context().getAllTaggedContent(null)
+    context().setTagFilter(null)
+    await flushPromises()
+    http.get.mockClear()
+    http.post.mockClear()
+
+    await context().deleteTag(2, {name: 'child'})
+
+    expect(http.post.mock.calls).toEqual([['/api/deleteTag', {id: 2, name: 'child'}]])
+    expect(gets()).toEqual(['/api/tags?landId=1'])
+})
+
+test('deleteTag dry run resolves counts', async () => {
+    const context = await connect()
+    context().getExpression(7)
+    await flushPromises()
+    http.get.mockClear()
+    http.post.mockImplementation(route({'/api/deleteTag': () => reply({deletedTags: 2, deletedTaggedContent: 1})}))
+
+    await expect(context().deleteTag(1, {name: 'parent', dryRun: true})).resolves.toEqual({deletedTags: 2, deletedTaggedContent: 1})
+
+    expect(http.post.mock.calls).toEqual([['/api/deleteTag', {id: 1, name: 'parent', dryRun: true}]])
+    // A count deletes nothing: nothing is loaded again
+    expect(http.get).not.toHaveBeenCalled()
+
+    // The tag deleted elsewhere: the count answers 404, the tree of the land comes back, then the
+    // count rejects; the test holds the tree back
+    http.post.mockImplementation(route({'/api/deleteTag': () => refuse(404, {error: 'Tag with id 1 not found.'})}))
+    let release
+    http.get.mockImplementation(route({'/api/tags': () => new Promise(resolve => { release = () => resolve({data: []}) })}))
+    let rejected = false
+
+    const counting = context().deleteTag(1, {name: 'parent', dryRun: true})
+    counting.catch(() => { rejected = true })
+    await flushPromises()
+    // The tree is asked, and the count waits for it
+    expect(gets()).toEqual(['/api/tags?landId=1'])
+    expect(rejected).toBe(false)
+    release()
+
+    await expect(counting).rejects.toMatchObject({response: {status: 404}})
+    expect(context().tags).toEqual([])
+
+    // Any other failure rejects without a reload. A reload, were there one, would answer at once:
+    // the count would then fail on the assertion below, and not on the time limit of the test.
+    http.get.mockClear()
+    http.get.mockImplementation(route({'/api/tags': () => reply([])}))
+    http.post.mockImplementation(route({'/api/deleteTag': () => refuse(503, {error: 'Database is busy'})}))
+
+    await expect(context().deleteTag(1, {name: 'parent', dryRun: true})).rejects.toMatchObject({response: {status: 503}})
+
+    expect(http.get).not.toHaveBeenCalled()
+})
+
 test('land tagged content is read without opening the panel', async () => {
     const context = await connect()
     http.get.mockImplementation(route(engine()))
@@ -795,6 +906,7 @@ test('every http operation returns a promise', async () => {
         getTags: () => context().getTags(1),
         setTags: () => context().setTags(renamed),
         updateTag: () => context().updateTag({id: 2, name: 'renamed', color: '#00ff00'}),
+        deleteTag: () => context().deleteTag(2, {name: 'child'}),
         getTaggedContent: () => context().getTaggedContent({expressionId: 7}),
         getAllTaggedContent: () => context().getAllTaggedContent({landId: 1}),
         readTaggedContent: () => context().readTaggedContent({landId: 1}),
@@ -810,7 +922,7 @@ test('every http operation returns a promise', async () => {
     expect(Object.keys(sending).sort()).toEqual([...REQUEST_FUNCTIONS].sort())
     expect(isPromise(sending)).toEqual(allTrue(sending))
     // One request each
-    expect(http.get.mock.calls.length + http.post.mock.calls.length).toBe(21)
+    expect(http.get.mock.calls.length + http.post.mock.calls.length).toBe(22)
 
     // Without a request to send, the promise is already resolved
     http.get.mockClear()
@@ -848,6 +960,7 @@ test('the returned promise settles after the reloads it chains', async () => {
         '/api/connect': () => reply({database: 'mwi.db'}),
         '/api/tags': () => reply(true),
         '/api/updateTag': () => reply(true),
+        '/api/deleteTag': () => reply({deletedTags: 1, deletedTaggedContent: 0}),
         '/api/deleteTaggedContent': () => reply(true),
         '/api/tagContent': () => reply({id: 12, message: 'Tagged content created successfully'}),
         '/api/updateTagContent': () => reply(true),
@@ -865,6 +978,8 @@ test('the returned promise settles after the reloads it chains', async () => {
         setTags: [() => context().setTags(renamed), '/api/tags'],
         'setTags, tagged content': [() => context().setTags(renamed), '/api/taggedContent'],
         updateTag: [() => context().updateTag({id: 2, name: 'renamed', color: '#00ff00'}), '/api/tags'],
+        deleteTag: [() => context().deleteTag(2, {name: 'child'}), '/api/tags'],
+        'deleteTag, tagged content': [() => context().deleteTag(2, {name: 'child'}), '/api/taggedContent'],
         deleteTaggedContent: [() => context().deleteTaggedContent(9), '/api/taggedContent'],
         tagContent: [() => context().tagContent(2, 7, 'some text', 4, 13), '/api/taggedContent'],
         'tagContent, expression': [() => context().tagContent(2, 7, 'some text', 4, 13), '/api/expression'],
@@ -1036,6 +1151,32 @@ test('failed write sets error and resyncs local state', async () => {
     expect(context().lastError).toEqual({
         status: 503, message: 'La requête a échoué (statut 503) : Database error committing tags', requestId: 'beef',
     })
+
+    // A deletion refused because the id of the tag shown now names another tag, then because the
+    // tag is gone: each time the tree of the server comes back, then the rejection goes on
+    const renamed = clone(TREE)
+    renamed[0].children[0].name = 'other'
+    http.get.mockClear()
+    http.get.mockImplementation(route({...engine(), '/api/tags': () => reply(clone(renamed))}))
+    const conflict = 'Tag with id 2 is named "other", not "child": reload the tags'
+    http.post.mockImplementation(route({'/api/deleteTag': () => reported(setFailureHandler, refuse(409, {error: conflict}))}))
+
+    await expect(context().deleteTag(2, {name: 'child'})).rejects.toMatchObject({response: {status: 409}})
+
+    expect(gets()).toEqual(['/api/tags?landId=1'])
+    expect(context().tags).toEqual(renamed)
+    expect(context().lastError).toEqual({status: 409, message: `La requête a échoué (statut 409) : ${conflict}`, requestId: null})
+
+    const gone = [{...clone(TREE)[0], children: []}]
+    http.get.mockClear()
+    http.get.mockImplementation(route({...engine(), '/api/tags': () => reply(clone(gone))}))
+    http.post.mockImplementation(route({'/api/deleteTag': () => reported(setFailureHandler, refuse(404, {error: 'Tag with id 2 not found.'}))}))
+
+    await expect(context().deleteTag(2, {name: 'other'})).rejects.toMatchObject({response: {status: 404}})
+
+    expect(gets()).toEqual(['/api/tags?landId=1'])
+    expect(context().tags).toEqual(gone)
+    expect(context().lastError).toEqual({status: 404, message: 'La requête a échoué (statut 404) : Tag with id 2 not found.', requestId: null})
 })
 
 test('the context registers its failure handler while mounted', () => {

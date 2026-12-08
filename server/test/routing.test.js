@@ -1,9 +1,9 @@
 // File: server/test/routing.test.js
-// Characterization of the routing: the token guard on the 18 routes of the data router, a request
-// that names no database, /api/connect, and what the server answers outside the routes: a 404 in
-// JSON under the API prefix and, outside production, no page of the interface. Each test freezes
-// what the server answers today, defects included, and a test that freezes a defect names its
-// finding.
+// Characterization of the routing: the token guard on 18 of the 19 routes of the data router (that
+// of POST /api/deleteTag is tested in tags-write.test.js), a request that names no database,
+// /api/connect, and what the server answers outside the routes: a 404 in JSON under the API prefix
+// and, outside production, no page of the interface. Each test freezes what the server answers
+// today, defects included, and a test that freezes a defect names its finding.
 
 import test, { before, after } from "node:test"
 import assert from "node:assert/strict"
@@ -16,7 +16,7 @@ import { authed, createEngineDb, openDb, startApp } from "./helpers.js"
 const noDatabase = { error: "Aucune base désignée : en-tête X-MWI-Database absent" }
 const unknownRoute = { error: "Route d'API inconnue" }
 
-// One well-formed call per route of the data router.
+// One well-formed call per route of the data router, POST /api/deleteTag excepted.
 const dataRoutes = [
     ["GET", "/api/lands"],
     ["GET", "/api/land?id=1"],
@@ -29,7 +29,7 @@ const dataRoutes = [
     ["GET", "/api/readable?id=1"],
     ["POST", "/api/readable", { id: 1, content: "Readable text" }],
     ["GET", "/api/tags?landId=1"],
-    ["POST", "/api/tags", { landId: 1, tags: [] }],
+    ["POST", "/api/tags", { landId: 2, tags: [] }],
     ["POST", "/api/updateTag", { id: 1, name: "Actors", color: "#ff0000" }],
     ["GET", "/api/taggedContent?expressionId=1"],
     ["POST", "/api/deleteTaggedContent", { id: 1 }],

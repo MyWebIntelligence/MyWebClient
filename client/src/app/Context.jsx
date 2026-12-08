@@ -586,6 +586,60 @@ export class ConfigContext extends Component {
     }
 
     /**
+     * Supprime un tag par son identifiant (POST /api/deleteTag), avec ses sous-tags et leurs
+     * contenus taggés, que le serveur emporte par cascade ; l'arbre n'est pas envoyé. Le nom
+     * affiché part avec l'identifiant : le serveur refuse (409) si le tag de cet identifiant porte
+     * un autre nom. Avec `dryRun`, le serveur répond le décompte sans rien supprimer, et aucun état
+     * ne change. Après une suppression, recharge l'arbre du "land" courant, puis les contenus
+     * taggés affichés : ceux de l'expression ouverte et, si son panneau est ouvert, ceux du "land",
+     * sous le filtre de tag en place, comme updateTagContent ; un filtre qui ne désigne plus aucun
+     * tag de l'arbre rechargé est d'abord retiré. Sur un refus 404 (tag inconnu) ou 409, du
+     * décompte comme de la suppression, l'arbre du "land" courant est rechargé, puis le rejet suit
+     * son cours, comme pour setTags. Le rechargement suit tout 409, sans lire le libellé du
+     * serveur : celui d'un tag qui porte un autre nom, dont l'arbre affiché est périmé, et celui
+     * d'une base sans cascade, qui ne dit rien de l'arbre et où le rechargement ne coûte qu'un GET.
+     * @param {number} id - L'ID du tag.
+     * @param {{name: string, dryRun: boolean}} [options] - `name` : le nom du tag tel qu'il est
+     * affiché ; `dryRun: true` pour le seul décompte.
+     * @returns {Promise<{deletedTags: number, deletedTaggedContent: number}>} Résolue avec le
+     * décompte du serveur : les tags du sous-arbre, le tag compris, et leurs contenus taggés.
+     */
+    deleteTag = (id, options = {}) => {
+        const refused = error => {
+            const status = error && error.response ? error.response.status : null
+            if (status !== 404 && status !== 409) {
+                return Promise.reject(error)
+            }
+            const propagate = _ => Promise.reject(error)
+            return this.getTags(this.state.currentLand.id).then(propagate, propagate)
+        }
+        if (options.dryRun === true) {
+            return http.post('/api/deleteTag', {id: id, name: options.name, dryRun: true}).then(res => res.data, refused)
+        }
+        return http.post('/api/deleteTag', {id: id, name: options.name}).then(res => {
+            console.log(`Deleted tag #${id}`)
+            // L'arbre d'abord : le filtre de tag en place peut désigner un tag que la suppression a
+            // emporté (le filtre est un identifiant, en chaîne quand il vient du sélecteur)
+            return this.getTags(this.state.currentLand.id).then(_ => {
+                let filter = this.state.currentTagFilter
+                if (filter !== null && !this.flatTags(this.state.tags, 0).some(tag => String(tag.id) === String(filter))) {
+                    filter = null
+                    this.setTagFilter(null)
+                }
+                const params = filter !== null ? {tagId: filter} : {}
+                const reloads = []
+                if (this.state.currentExpression !== null) {
+                    reloads.push(this.getTaggedContent({expressionId: this.state.currentExpression.id, ...params}))
+                }
+                if (this.state.allTaggedContent !== null) {
+                    reloads.push(this.getAllTaggedContent({landId: this.state.currentLand.id, ...params}))
+                }
+                return Promise.all(reloads)
+            }).then(_ => res.data)
+        }, refused)
+    }
+
+    /**
      * Récupère le contenu taggé pour des paramètres donnés (ex: par expressionId ou tagId).
      * Met à jour l'état `taggedContent`.
      * @param {object} params - Objet de paramètres pour la requête API (ex: {expressionId: 1}).
@@ -790,6 +844,7 @@ export class ConfigContext extends Component {
             getTags: this.getTags,
             setTags: this.setTags,
             updateTag: this.updateTag,
+            deleteTag: this.deleteTag,
             getTaggedContent: this.getTaggedContent,
             getAllTaggedContent: this.getAllTaggedContent,
             readTaggedContent: this.readTaggedContent,

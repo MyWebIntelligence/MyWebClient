@@ -6,8 +6,8 @@
 // remplacé sous son nom, et fermée à l'arrêt du serveur ; l'ancienne connexion d'un fichier
 // remplacé se ferme quand la dernière requête qui la tenait l'a rendue. Une transaction ne
 // s'ouvre jamais sur cette connexion partagée : withTransaction lui ouvre une connexion propre sur
-// le même fichier. Ce module n'importe ni app.js ni authRoutes.js : il n'ouvre aucune base à
-// l'import.
+// le même fichier, une transaction à la fois par fichier. Ce module n'importe ni app.js ni
+// authRoutes.js : il n'ouvre aucune base à l'import.
 
 import fs from 'fs'
 import path from 'path'
@@ -277,8 +277,8 @@ export const connectDatabase = (value) => {
 // Entrée de la connexion du fichier localisé : celle du registre, ou une neuve
 const entryOf = ({ file, key }) => {
     // Le fichier de ce chemin a été remplacé : l'ancienne connexion lit un fichier qui n'a plus de
-    // nom, et SQLite y refuse toute écriture. Elle quitte le registre, une neuve s'ouvre sur le
-    // fichier présent.
+    // nom, où SQLite refuse une écriture en mode rollback journal, mais non en mode WAL. Elle quitte
+    // le registre, une neuve s'ouvre sur le fichier présent.
     const previous = keysByPath.get(file)
     if (previous !== undefined && previous !== key && registry.has(previous)) {
         retire(registry.get(previous))
@@ -302,7 +302,8 @@ const entryOf = ({ file, key }) => {
 
 // Prend la connexion de la base désignée pour une requête : un détenteur de plus. La fonction
 // `release` qu'elle rend en retire un ; la dernière requête à rendre une connexion retirée du
-// registre la ferme. Rend aussi `file`, le chemin réel du fichier. Lève l'erreur de la désignation.
+// registre la ferme. Rend aussi `file`, le chemin réel du fichier, et `key`, la clé de son inode.
+// Lève l'erreur de la désignation.
 const holdDatabase = (value) => {
     const located = locate(value)
     const entry = entryOf(located)
@@ -313,13 +314,14 @@ const holdDatabase = (value) => {
             closeEntry(entry)
         }
     }
-    return { opening: entry.opening, file: located.file, release }
+    return { opening: entry.opening, file: located.file, key: located.key, release }
 }
 
 /**
  * Middleware des routes de données : ouvre la base que nomme l'en-tête X-MWI-Database et la pose
  * en `req.db`, que la requête tient jusqu'à sa réponse, avec le chemin réel de son fichier en
- * `req.dbPath`, sur lequel withTransaction ouvre sa propre connexion. Le nom y arrive encodé par
+ * `req.dbPath`, sur lequel withTransaction ouvre sa propre connexion, et la clé de son inode en
+ * `req.dbKey`, celle du registre, qui désigne sa file de transactions. Le nom y arrive encodé par
  * encodeURIComponent, car un nom hors ASCII ne passe pas tel quel dans un en-tête HTTP ; il est
  * décodé ici. Répond lui-même : 400 sans en-tête ou pour un encodage mal formé, sinon le statut du
  * refus.
@@ -368,6 +370,7 @@ export const selectDatabase = (req, res, next) => {
         (db) => {
             req.db = db
             req.dbPath = held.file
+            req.dbKey = held.key
             next()
         },
         (err) => {
@@ -376,11 +379,28 @@ export const selectDatabase = (req, res, next) => {
     ).catch(next)
 }
 
+// Clé d'un fichier, `${dev}:${ino}` comme dans le registre -> fin de la dernière transaction
+// demandée sur ce fichier ; l'entrée disparaît quand plus aucune transaction n'y est en cours ni en
+// attente
+const transactionQueues = new Map()
+
 /**
  * Exécute `work` dans une transaction, sur une connexion ouverte pour elle sur le fichier de la
  * base que la requête désigne (`req.dbPath`, posé par selectDatabase), et jamais sur la connexion
  * partagée `req.db` : une transaction ouverte sur celle-ci recevrait les écritures des autres
  * requêtes qui nomment la même base, et son annulation les emporterait.
+ * Les transactions d'un même fichier passent une à une dans ce processus, dans l'ordre de leurs
+ * demandes. Le fichier se reconnaît à son inode (`req.dbKey`, la clé du registre), et non à son
+ * chemin : deux noms d'un même fichier, une autre casse sur un disque qui l'ignore ou un lien
+ * physique, partagent une file. Celle qui attend son tour attend dans la boucle d'événements, et
+ * non sur l'un des fils du pool de libuv (4 par défaut), où une transaction attend le verrou d'un
+ * autre programme ; une transaction d'un autre fichier ne l'attend jamais. Sous un tel verrou,
+ * chacune attend donc jusqu'au délai une fois son tour venu, et la n-ième en file répond au plus
+ * tard après environ n fois ce délai. Une transaction en file quand son fichier est remplacé sous
+ * son nom garde sa place dans la file de l'ancien fichier : son tour venu, elle s'ouvre sur le
+ * fichier que le chemin désigne alors, le remplaçant, et peut y courir en même temps qu'une
+ * transaction de la file de celui-ci ; la seconde à demander le verrou l'attend sur un fil du
+ * pool, jusqu'au délai.
  * Avant toute transaction, la connexion reçoit les clés étrangères et le délai d'attente d'un
  * verrou (DB_BUSY_TIMEOUT_MS), puis relit les clés étrangères et refuse de servir si elles ne sont
  * pas actives. BEGIN IMMEDIATE prend le verrou d'écriture d'emblée : tenu par un autre écrivain, il
@@ -388,15 +408,65 @@ export const selectDatabase = (req, res, next) => {
  * s'exécutent dans l'ordre où il les attend. COMMIT quand le travail est tenu ; ROLLBACK quand il
  * est rompu ou que le COMMIT échoue, puis l'erreur est relancée. La connexion se ferme dans tous
  * les cas, avant que la promesse rendue ne se règle.
+ * Fichier remplacé sous son nom : l'inode du chemin, relevé avant l'ouverture, est relu deux fois
+ * quand le travail a écrit ; s'il a changé, erreur de code SQLITE_READONLY_DBMOVED. La relecture
+ * d'avant le COMMIT garantit que rien n'est validé dans un fichier qui a déjà perdu son nom :
+ * ROLLBACK, aucun fichier changé. Celle d'après garantit que le client ne reçoit pas de succès
+ * quand le fichier a perdu son nom avant la fin du COMMIT : l'écriture reste dans l'ancien
+ * fichier, mais la promesse est rejetée. Cette fenêtre, de la première relecture à la fin du
+ * COMMIT, qui attend un fil du pool, va de moins d'une milliseconde au repos à une centaine de
+ * millisecondes quand des connexions de comptes (bcrypt) occupent le pool, et jusqu'à plus d'une
+ * seconde quand il est saturé (mesuré : 0,7 ms au plus ; 72 à 122 ms ; 0,5 à 1,4 s).
+ * Aucune relecture ne voit un fichier remplacé puis remis sous son nom entre deux relevés. En mode
+ * WAL, ce que le COMMIT écrit dans le WAL du nom peut se lire ensuite comme des pages du
+ * remplaçant : la seconde relecture n'en rend que l'échec. Un fichier disparu fait échouer la
+ * transaction par son code, ENOENT ; le journal ne reçoit jamais le chemin.
+ * Limites : un travail qui appelle withTransaction sur son propre fichier ne se règle jamais, la
+ * transaction qu'il demande attendant la fin de la sienne. Seul `run` marque le travail comme
+ * écrivain : une écriture faite par `get` ou `all` (INSERT … RETURNING) échapperait aux relectures
+ * de l'inode ; `get` et `all` servent aux lectures.
  * @param {object} req - Une requête passée par selectDatabase.
  * @param {Function} work - Reçoit { run, get, all }, qui rendent des promesses : run(sql, params)
  * se résout en { lastID, changes }, get(sql, params) en la première ligne, all(sql, params) en
  * toutes les lignes. Rend une promesse.
  * @returns {Promise<*>} Ce que le travail a rendu, une fois validé. Rejetée, une fois la
- * transaction annulée, par l'erreur du travail ou de la base, dont le `code` SQLite reste lisible
- * par l'appelant (SQLITE_BUSY : base verrouillée par un autre processus).
+ * transaction annulée ou après un COMMIT dans un fichier remplacé, par l'erreur du travail ou de la
+ * base, dont le `code` reste lisible par l'appelant (SQLITE_BUSY : base verrouillée par un autre
+ * processus).
  */
-export const withTransaction = async (req, work) => {
+export const withTransaction = (req, work) => {
+    const key = req.dbKey
+    const result = (transactionQueues.get(key) || Promise.resolve()).then(() => runTransaction(req, work))
+    // La suivante attend la fin de celle-ci, validée ou non
+    const settled = result.then(() => {}, () => {})
+    transactionQueues.set(key, settled)
+    settled.then(() => {
+        if (transactionQueues.get(key) === settled) {
+            transactionQueues.delete(key)
+        }
+    })
+    return result
+}
+
+// Clé de l'inode que porte le chemin. Une erreur de stat, celle d'un fichier disparu par exemple,
+// ne garde que son code : son message nommerait le chemin, que le journal ne reçoit jamais.
+const inodeOf = (file) => {
+    let stats
+    try {
+        stats = fs.statSync(file)
+    } catch (statErr) {
+        throw Object.assign(new Error(`Fichier de la base illisible: ${statErr.code}`), { code: statErr.code })
+    }
+    return `${stats.dev}:${stats.ino}`
+}
+
+const moved = (when) => Object.assign(new Error(`SQLITE_READONLY_DBMOVED: base remplacée ${when}`), { code: 'SQLITE_READONLY_DBMOVED' })
+
+// Une transaction de withTransaction, son tour venu
+const runTransaction = async (req, work) => {
+    // Relevé avant l'ouverture : un renommage placé entre les deux fait refuser à tort la
+    // validation d'un travail qui a écrit, jamais valider dans un fichier qui n'a plus le nom
+    const inode = inodeOf(req.dbPath)
     const db = await new Promise((resolve, reject) => {
         const opened = new sqlite.Database(req.dbPath, sqlite.OPEN_READWRITE, (openErr) => (openErr ? reject(openErr) : resolve(opened)))
     })
@@ -424,8 +494,20 @@ export const withTransaction = async (req, work) => {
         }
         await run('BEGIN IMMEDIATE')
         begun = true
-        const result = await work({ run, get, all })
+        let wrote = false
+        const result = await work({ run: (sql, params) => { wrote = true; return run(sql, params) }, get, all })
+        // SQLite ne refuse l'écriture dans un fichier qui a perdu son nom qu'à la première écriture
+        // d'une transaction, en mode rollback journal, et jamais en mode WAL
+        if (wrote && inodeOf(req.dbPath) !== inode) {
+            throw moved('pendant la transaction')
+        }
         await run('COMMIT')
+        // Transaction close : plus rien à annuler. Le COMMIT a attendu un fil du pool ; un
+        // remplacement survenu avant sa fin a laissé l'écriture dans l'ancien fichier.
+        begun = false
+        if (wrote && inodeOf(req.dbPath) !== inode) {
+            throw moved("avant la fin du COMMIT : l'écriture est restée dans l'ancien fichier")
+        }
         return result
     } catch (err) {
         if (begun) {

@@ -1,9 +1,10 @@
 // Fichier: client/src/components/TagExplorer/tagActions.test.js
 // Description: Tests des fonctions de l'arbre des tags qui ne dépendent pas de son rendu :
-// décompte des contenus tagués d'un tag et de ses descendants, message de confirmation de sa
-// suppression, enchaînement de la lecture, de la confirmation et de la suppression, copie colorée.
+// message de confirmation de la suppression d'un tag, tiré du décompte du serveur, enchaînement du
+// décompte, de la confirmation et de la suppression, rechargement de l'arbre pour un tag que le
+// serveur n'a pas enregistré, copie colorée.
 
-import {countTaggedContent, removalMessage, removeTag, withColor} from './tagActions'
+import {removalMessage, removeTag, withColor} from './tagActions'
 
 // The tags of a land as the server sends them: two roots, the first with two children; and a
 // tag just added, which the server has not saved yet
@@ -22,13 +23,10 @@ const PLACES = {
         {id: 6, name: 'Cities', color: '#000000', children: [{id: 7, name: 'Bordeaux', color: '#000000', children: []}]},
     ],
 }
-// The tagged contents of the land: three under Actors, one under Themes, one under Bordeaux, one
-// of a tag of no tree
-const CONTENTS = [
-    {id: 11, tag_id: 2, expression_id: 1}, {id: 12, tag_id: 3, expression_id: 1},
-    {id: 13, tag_id: 2, expression_id: 2}, {id: 14, tag_id: 4, expression_id: 2},
-    {id: 15, tag_id: 9, expression_id: 3}, {id: 16, tag_id: 7, expression_id: 3},
-]
+// What POST /api/deleteTag counts with dryRun, for the tags above: the tags of the subtree, the
+// tag itself included, and their tagged contents
+const ACTORS_COUNT = {deletedTags: 3, deletedTaggedContent: 3}
+const THEMES_COUNT = {deletedTags: 1, deletedTaggedContent: 1}
 
 afterEach(() => {
     if (console.error.mockRestore) {
@@ -36,17 +34,27 @@ afterEach(() => {
     }
 })
 
-test('counts tagged content of tag and descendants', () => {
-    expect([ACTORS, CITIZENS, THEMES, UNSAVED, PLACES].map(tag => countTaggedContent(tag, CONTENTS))).toEqual([3, 1, 1, 0, 1])
-    expect(countTaggedContent(ACTORS, [])).toBe(0)
+test('removal reads the server count', async () => {
+    // The server counts what the cascade removes, whatever the tree on screen shows: here Themes,
+    // without a child on screen, has two subtags and four tagged contents that another tab added
+    const count = vi.fn(() => Promise.resolve({deletedTags: 3, deletedTaggedContent: 4}))
+    const confirm = vi.fn(() => false)
+    const remove = vi.fn(() => Promise.resolve())
+
+    await expect(removeTag(THEMES, count, confirm, remove, vi.fn())).resolves.toBe(false)
+
+    // The count is asked for the name the question shows
+    expect(count.mock.calls).toEqual([['Themes']])
+    expect(confirm.mock.calls).toEqual([['Delete tag "Themes" and its 2 subtags? 4 tagged contents will be deleted.']])
+    expect(remove).not.toHaveBeenCalled()
 })
 
 test('removal message states the count', () => {
     expect([
-        removalMessage(ACTORS, 3),
-        removalMessage({...ACTORS, children: [CITIZENS]}, 1),
-        removalMessage(THEMES, 0),
-        removalMessage(PLACES, 1),
+        removalMessage(ACTORS, ACTORS_COUNT),
+        removalMessage({...ACTORS, children: [CITIZENS]}, {deletedTags: 2, deletedTaggedContent: 1}),
+        removalMessage(THEMES, {deletedTags: 1, deletedTaggedContent: 0}),
+        removalMessage(PLACES, {deletedTags: 3, deletedTaggedContent: 1}),
     ]).toEqual([
         'Delete tag "Actors" and its 2 subtags? 3 tagged contents will be deleted.',
         'Delete tag "Actors" and its 1 subtag? 1 tagged content will be deleted.',
@@ -56,26 +64,48 @@ test('removal message states the count', () => {
 })
 
 test('removal goes on when user confirms', async () => {
-    const read = vi.fn(() => Promise.resolve(CONTENTS))
+    const count = vi.fn(() => Promise.resolve(ACTORS_COUNT))
     const confirm = vi.fn(() => true)
     const remove = vi.fn(() => Promise.resolve())
+    const reload = vi.fn(() => Promise.resolve())
 
-    await expect(removeTag(ACTORS, read, confirm, remove)).resolves.toBe(true)
+    await expect(removeTag(ACTORS, count, confirm, remove, reload)).resolves.toBe(true)
 
     // The count is read before the question, and the removal comes after the answer
     expect(confirm.mock.calls).toEqual([['Delete tag "Actors" and its 2 subtags? 3 tagged contents will be deleted.']])
-    expect(remove).toHaveBeenCalledTimes(1)
-    expect(read.mock.invocationCallOrder[0]).toBeLessThan(confirm.mock.invocationCallOrder[0])
+    // The count and the removal carry the name the question shows
+    expect(count.mock.calls).toEqual([['Actors']])
+    expect(remove.mock.calls).toEqual([['Actors']])
+    expect(count.mock.invocationCallOrder[0]).toBeLessThan(confirm.mock.invocationCallOrder[0])
     expect(confirm.mock.invocationCallOrder[0]).toBeLessThan(remove.mock.invocationCallOrder[0])
+    // A saved tag is deleted by its id: the tree is not reloaded here
+    expect(reload).not.toHaveBeenCalled()
 })
 
 test('removal is skipped when user declines', async () => {
     const confirm = vi.fn(() => false)
     const remove = vi.fn(() => Promise.resolve())
 
-    await expect(removeTag(THEMES, () => Promise.resolve(CONTENTS), confirm, remove)).resolves.toBe(false)
+    await expect(removeTag(THEMES, () => Promise.resolve(THEMES_COUNT), confirm, remove, vi.fn())).resolves.toBe(false)
 
     expect(confirm.mock.calls).toEqual([['Delete tag "Themes"? 1 tagged content will be deleted.']])
+    expect(remove).not.toHaveBeenCalled()
+})
+
+test('unsaved tag removal reloads the tree without delete request', async () => {
+    const count = vi.fn(() => Promise.resolve({deletedTags: 1, deletedTaggedContent: 0}))
+    const confirm = vi.fn(() => true)
+    const remove = vi.fn(() => Promise.resolve())
+    const reload = vi.fn(() => Promise.resolve())
+
+    // A tag just added, without an id, or with a null id
+    await expect(removeTag(UNSAVED, count, confirm, remove, reload)).resolves.toBe(false)
+    await expect(removeTag({...UNSAVED, id: null}, count, confirm, remove, reload)).resolves.toBe(false)
+
+    // Nothing to delete by id: the tree of the server comes back, without a count or a question
+    expect(reload).toHaveBeenCalledTimes(2)
+    expect(count).not.toHaveBeenCalled()
+    expect(confirm).not.toHaveBeenCalled()
     expect(remove).not.toHaveBeenCalled()
 })
 

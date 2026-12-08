@@ -62,7 +62,7 @@ if (production) app.use(express.static(clientPath));
 const dataRouter = express.Router();
 
 // Garde d'authentification de tout le routeur, monté sous /api après les routes
-// d'authentification : les 18 routes de données, /api/connect, les routes de transfert (qui ont
+// d'authentification : les 19 routes de données, /api/connect, les routes de transfert (qui ont
 // aussi leur garde) et tout chemin inconnu sous /api exigent un jeton. Le statique et les pages
 // hors /api restent publics.
 // Chaque route de données passe ensuite par selectDatabase, posé route par route : la base
@@ -147,6 +147,13 @@ dataRouter.post('/tags', selectDatabase, (req, res) => {
 dataRouter.post('/updateTag', selectDatabase, (req, res) => {
     console.log(`Updating tag`)
     DataQueries.updateTag(req, res)
+})
+
+// Route pour supprimer un tag, ses sous-tags et leurs contenus tagués, par identifiant dans le
+// corps ; ouverte au rôle user, comme l'écriture de l'arbre
+dataRouter.post('/deleteTag', selectDatabase, (req, res) => {
+    console.log(`Deleting tag #${req.body.id}`)
+    DataQueries.deleteTag(req, res)
 })
 
 // Route pour récupérer le contenu taggué (pour un land ou une expression, avec filtre optionnel)

@@ -1,15 +1,16 @@
 // Fichier: client/src/components/TagExplorer/TagExplorer.jsx
 // Description: Composant React pour afficher et gérer une hiérarchie de tags.
-// L'arbre est rendu par TagTree (listes imbriquées, glisser-déposer HTML5) : le tri, l'ajout,
-// la suppression et la modification des tags (nom, couleur) passent chacun par une opération
-// pure de tagTreeOps.js, adressée par chemin d'index.
+// L'arbre est rendu par TagTree (listes imbriquées, glisser-déposer HTML5) : le tri, l'ajout et
+// la modification des tags (nom, couleur) passent chacun par une opération pure de tagTreeOps.js,
+// adressée par chemin d'index.
 // Interagit avec le Contexte (ConfigContext) pour persister les changements de tags, l'arbre
-// entier à chaque fois, et pour récupérer les tags associés au "land" courant.
+// entier à chaque fois, sauf la suppression, qui passe par l'identifiant et le nom affiché du tag
+// (deleteTag), et pour récupérer les tags associés au "land" courant.
 
 import React, {useContext, useEffect, useState} from 'react'
 import {Context} from "../../app/Context"
 import TagTree from "./TagTree"
-import {addChild, moveNode, removeNode, renameNode, toggleExpanded} from "./tagTreeOps"
+import {addChild, moveNode, renameNode, toggleExpanded} from "./tagTreeOps"
 import {removeTag, withColor} from "./tagActions"
 import './TagExplorer.css'
 import {Button, Modal} from "react-bootstrap"
@@ -19,8 +20,9 @@ import {SketchPicker} from 'react-color'
  * Composant TagExplorer.
  * Affiche une arborescence de tags éditable (ajout, suppression, renommage, déplacement,
  * changement de couleur). Permet également de visualiser tout le contenu taggué pour le "land"
- * courant. Le nom tapé ne vit que dans l'état local jusqu'à la perte du focus ; tout autre geste
- * envoie aussitôt l'arbre au Contexte.
+ * courant. Le nom tapé ne vit que dans l'état local jusqu'à la perte du focus ; la suppression
+ * envoie l'identifiant et le nom affiché du tag après un décompte du serveur ; tout autre geste
+ * envoie aussitôt l'arbre au Contexte. Un refus du serveur est journalisé.
  */
 function TagExplorer() {
 
@@ -38,6 +40,10 @@ function TagExplorer() {
      */
     const handleClose = _ => setShowModal(false)
 
+    // Envoie l'arbre entier ; un refus est journalisé ici, le bandeau et le rechargement de l'arbre
+    // restant ceux de Context.setTags
+    const save = tree => context.setTags(tree).catch(error => console.error('Failed to save tags', error))
+
     // Met à jour l'état local `treeData` lorsque les tags du contexte changent.
     useEffect(() => {
         setTreeData(context.tags)
@@ -48,7 +54,7 @@ function TagExplorer() {
 
         <div className="panel py-2">
             <div className="pt-2">
-                <Button onClick={() => context.setTags(addChild(context.tags, [], newTag))} size="sm" className="mr-2">Add
+                <Button onClick={() => save(addChild(context.tags, [], newTag))} size="sm" className="mr-2">Add
                     new</Button>
                 <Button onClick={_ => {
                     context.getAllTaggedContent({landId: context.currentLand.id})
@@ -62,15 +68,19 @@ function TagExplorer() {
                 <TagTree
                     tree={treeData}
                     onRename={(path, name) => setTreeData(renameNode(treeData, path, name))}
-                    onRenameCommit={_ => context.setTags(treeData)}
-                    onAddChild={path => context.setTags(addChild(treeData, path, newTag))}
+                    onRenameCommit={_ => save(treeData)}
+                    onAddChild={path => save(addChild(treeData, path, newTag))}
                     onRemove={(path, tag) => {
-                        // La question dit combien de contenus tagués partent avec le tag
+                        // La question dit, d'après le décompte du serveur, combien de sous-tags et
+                        // de contenus tagués partent avec le tag ; le décompte et la suppression
+                        // n'envoient que son identifiant et le nom de la question, jamais l'arbre.
+                        // Un tag sans identifiant recharge l'arbre.
                         removeTag(
                             tag,
-                            () => context.readTaggedContent({landId: context.currentLand.id}),
+                            name => context.deleteTag(tag.id, {name: name, dryRun: true}),
                             message => window.confirm(message),
-                            () => context.setTags(removeNode(treeData, path))
+                            name => context.deleteTag(tag.id, {name: name}),
+                            () => context.getTags(context.currentLand.id)
                         ).catch(error => console.error(`Failed to delete tag #${tag.id}`, error))
                     }}
                     onPickColor={(path, tag) => {
@@ -78,8 +88,8 @@ function TagExplorer() {
                         setPickedColor(tag.color || defaultColor)
                         setShowModal(true)
                     }}
-                    onToggle={path => context.setTags(toggleExpanded(treeData, path))}
-                    onMove={(from, parentPath, index) => context.setTags(moveNode(treeData, from, parentPath, index))}
+                    onToggle={path => save(toggleExpanded(treeData, path))}
+                    onMove={(from, parentPath, index) => save(moveNode(treeData, from, parentPath, index))}
                 />
             </div>
         </div>

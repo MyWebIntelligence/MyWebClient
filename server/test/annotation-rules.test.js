@@ -1,0 +1,185 @@
+// File: server/test/annotation-rules.test.js
+// Unit tests of the pure rules of the tags of a land, server/src/annotationRules.js: the rules a
+// tree received by POST /api/tags and the fields received by POST /api/updateTag follow before
+// anything is written. Each error names the rule it breaks and, in a tree, the index path of the
+// node: [0, 2] is the third child of the first tag, the empty path is the tree itself.
+
+import test from "node:test"
+import assert from "node:assert/strict"
+import { validateTagFields, validateTagTree } from "../src/annotationRules.js"
+
+test("accepts a three level tree", () => {
+    // Tags read from GET /api/tags carry more fields than the rules read; a new tag has no id; a
+    // leaf may omit its children. Colors in upper or lower case, as the engine and the interface
+    // write them.
+    const tree = [
+        { id: 1, land_id: 1, parent_id: null, name: "Actors", sorting: 0, color: "#ff0000", path: "Actors", expanded: true, children: [
+            { id: 2, name: "Institutions", color: "#00FF00", children: [
+                { name: "Mayors", color: "#FF0022", children: [] },
+                { name: " Prefects ", color: "#007bff" }
+            ] }
+        ] },
+        { name: "New tag", color: "#007bff", children: [] },
+        { name: "New tag", color: "#007bff", children: [] }
+    ]
+    assert.deepEqual(validateTagTree(tree), [])
+    assert.deepEqual(validateTagTree([]), [])
+    assert.deepEqual(validateTagFields({ name: "Actors", color: "#FF0022" }), [])
+    assert.deepEqual(validateTagFields({ name: "a", color: "#aBcDeF" }), [])
+})
+
+test("rejects a blank name", () => {
+    const blanks = [undefined, null, 42, ["Actors"], "", " ", "\t\n", " ", " 　"]
+    for (const name of blanks) {
+        assert.deepEqual(validateTagFields({ name, color: "#ff0000" }), [{ rule: "name" }], JSON.stringify(name))
+    }
+    const tree = [
+        { id: 1, name: "Actors", color: "#ff0000", children: [
+            { id: 2, name: "Institutions", color: "#00ff00", children: [] },
+            { id: 3, name: "   ", color: "#0000ff", children: [] }
+        ] },
+        { color: "#999999", children: [] }
+    ]
+    assert.deepEqual(validateTagTree(tree), [
+        { path: [0, 1], rule: "name" },
+        { path: [1], rule: "name" }
+    ])
+    // With the stored values of the land, by id, a field equal to the stored value of its tag
+    // passes unchecked; a new tag is checked, and so is a value that differs from the stored one
+    // or equals that of another tag.
+    assert.deepEqual(validateTagTree(tree, new Map([[3, { name: "   ", color: "#ff0000" }]])), [
+        { path: [1], rule: "name" }
+    ])
+    for (const stored of [new Map([[3, { name: " ", color: "#0000ff" }]]), new Map([[2, { name: "   ", color: "#00ff00" }]])]) {
+        assert.deepEqual(validateTagTree(tree, stored), [
+            { path: [0, 1], rule: "name" },
+            { path: [1], rule: "name" }
+        ], JSON.stringify([...stored]))
+    }
+    // Values passed unchecked do not count against the 20 errors: 25 stored blank names before a
+    // new one leave its error reported.
+    const storedBlanks = Array.from({ length: 25 }, (_, index) => ({ id: index + 1, name: "", color: "#ff0000" }))
+    const storedMap = new Map(storedBlanks.map(node => [node.id, node]))
+    assert.deepEqual(validateTagTree([...storedBlanks, { name: "", color: "#ff0000" }], storedMap), [
+        { path: [25], rule: "name" }
+    ])
+    // Without stored values (null), no field rule applies: the rules of the structure alone.
+    assert.deepEqual(validateTagTree(tree, null), [])
+    assert.deepEqual(validateTagTree([...tree, { id: 3, children: "Places" }], null), [
+        { path: [2], rule: "duplicate-id" },
+        { path: [2], rule: "children" }
+    ])
+})
+
+test("rejects a color that is not #RRGGBB", () => {
+    const malformed = [
+        undefined, null, 0xff0000, ["#FF0022"], "", "red", "ff0000", "#fff", "#ff000", "#ff00000",
+        "#ff0000ff", "#gg0000", "# ff0000", " #ff0000", "#ff0000 ", "#ff0000\n", "#ff0000\u0000", "＃ff0000"
+    ]
+    for (const color of malformed) {
+        assert.deepEqual(validateTagFields({ name: "Actors", color }), [{ rule: "color" }], JSON.stringify(color))
+    }
+    // A node that breaks both field rules gets both errors, the name first.
+    assert.deepEqual(validateTagFields({ name: "", color: "#fff" }), [{ rule: "name" }, { rule: "color" }])
+    const tree = [
+        { id: 1, name: "Actors", color: "#ff0000", children: [
+            { id: 2, name: "Institutions", color: "#00ff00", children: [
+                { name: "Mayors", color: "#f02", children: [] }
+            ] }
+        ] },
+        { id: 4, name: "", children: [] }
+    ]
+    assert.deepEqual(validateTagTree(tree), [
+        { path: [0, 0, 0], rule: "color" },
+        { path: [1], rule: "name" },
+        { path: [1], rule: "color" }
+    ])
+    // Past 20 errors the walk stops, inside a node if need be: 23 invalid nodes among valid ones,
+    // and 45 errors, give the first 20, in the order of the tree, the 20th being the name of
+    // [5, 2]; the last node throws if the walk reads it.
+    const valid = { name: "Valid", color: "#000000" }
+    const invalid = { name: " ", color: "red" }
+    const large = [{ name: "", color: "#ff0000" }]
+    for (let index = 1; index <= 11; index += 1) {
+        large.push({ name: "", color: "#fff", children: [valid, valid, invalid] })
+    }
+    large.push({ get name() { throw new Error("read past the 20th error") }, color: "#ff0000" })
+    const first = [{ path: [0], rule: "name" }]
+    for (let index = 1; index <= 4; index += 1) {
+        first.push(
+            { path: [index], rule: "name" }, { path: [index], rule: "color" },
+            { path: [index, 2], rule: "name" }, { path: [index, 2], rule: "color" }
+        )
+    }
+    first.push(
+        { path: [5], rule: "name" }, { path: [5], rule: "color" },
+        { path: [5, 2], rule: "name" }
+    )
+    assert.deepEqual(validateTagTree(large), first)
+})
+
+test("rejects an identifier listed twice", () => {
+    // Every occurrence after the first is reported, in the order of the tree; nodes without an
+    // identifier are creations and never clash.
+    const tree = [
+        { id: 1, name: "Actors", color: "#ff0000", children: [
+            { id: 2, name: "Institutions", color: "#00ff00", children: [] },
+            { name: "New tag", color: "#007bff", children: [] },
+            { id: null, name: "New tag", color: "#007bff", children: [] }
+        ] },
+        { id: 2, name: "Institutions", color: "#00ff00", children: [] },
+        { id: null, name: "New tag", color: "#007bff", children: [] },
+        { id: 2, name: "Institutions", color: "#00ff00", children: [] }
+    ]
+    assert.deepEqual(validateTagTree(tree), [
+        { path: [1], rule: "duplicate-id" },
+        { path: [3], rule: "duplicate-id" }
+    ])
+    // A tag listed under itself: the only way a received tree can hold a cycle.
+    const cycle = [{ id: 1, name: "Actors", color: "#ff0000", children: [
+        { id: 1, name: "Actors", color: "#ff0000", children: [] }
+    ] }]
+    assert.deepEqual(validateTagTree(cycle), [{ path: [0, 0], rule: "duplicate-id" }])
+})
+
+test("rejects children that are not a list", () => {
+    // The tree itself is the list of the tags of the first level: the body of CL1b's finding,
+    // {"landId":1,"tags":1}, among others.
+    for (const tags of [1, "tags", null, undefined, {}, { id: 1, name: "Actors", color: "#ff0000" }]) {
+        assert.deepEqual(validateTagTree(tags), [{ path: [], rule: "children" }], JSON.stringify(tags))
+    }
+    // Children in a string, an object or null: reported once on their node, and nothing under it
+    // is read.
+    const tree = [
+        { id: 1, name: "Actors", color: "#ff0000", children: "Institutions" },
+        { id: 4, name: "Themes", color: "#999999", children: [
+            { id: 5, name: "Places", color: "#123456", children: { 0: { name: "", color: "" } } },
+            { id: 6, name: "Dates", color: "#654321", children: null }
+        ] }
+    ]
+    assert.deepEqual(validateTagTree(tree), [
+        { path: [0], rule: "children" },
+        { path: [1, 0], rule: "children" },
+        { path: [1, 1], rule: "children" }
+    ])
+    // A list whose items are not tags, null, a string or a list, is refused item by item.
+    assert.deepEqual(validateTagTree([null, "Actors", [], { name: "Themes", color: "#999999", children: [7] }]), [
+        { path: [0], rule: "tag" },
+        { path: [1], rule: "tag" },
+        { path: [2], rule: "tag" },
+        { path: [3, 0], rule: "tag" }
+    ])
+    // Children nest 1000 levels at most, the depth at which the cascade of a deletion still
+    // works: a tag of level 1001 is refused, and nothing under it is read (its children throw if
+    // the walk reads them).
+    const chainOf = (levels, deepest) => {
+        let tags = [deepest]
+        for (let level = 1; level < levels; level += 1) {
+            tags = [{ name: "Level", color: "#123456", children: tags }]
+        }
+        return tags
+    }
+    assert.deepEqual(validateTagTree(chainOf(1000, { name: "Level", color: "#123456", children: [] })), [])
+    const tooDeep = { name: "Level", color: "#123456", get children() { throw new Error("read past the depth limit") } }
+    assert.deepEqual(validateTagTree(chainOf(1001, tooDeep)), [{ path: Array(1001).fill(0), rule: "depth" }])
+})
