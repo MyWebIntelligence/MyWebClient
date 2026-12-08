@@ -21,8 +21,8 @@ const DEFAULT_BUSY_TIMEOUT_MS = 5000
 // n'attend plus du tout
 const MAX_BUSY_TIMEOUT_MS = 2147483647
 /**
- * Extensions d'une base, en minuscules : les seules que l'envoi admet (app.js) et les seules qui se
- * connectent. Une seule liste, pour qu'une base envoyée se connecte toujours.
+ * Extensions d'une base, en minuscules : les seules qui se connectent et se téléchargent. L'envoi
+ * n'en admet qu'une, .db (UPLOAD_EXTENSIONS, app.js), que cette liste contient.
  */
 export const DATABASE_EXTENSIONS = ['.db', '.sqlite']
 const NOT_READABLE = "Le fichier n'est pas une base SQLite lisible"

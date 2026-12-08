@@ -1,6 +1,6 @@
 // Fichier: client/src/components/DatabaseActions/DatabaseActions.jsx
 // Description: Composant React pour gérer l'upload et le download de bases de données SQLite.
-// Permet aux utilisateurs authentifiés d'uploader des fichiers .db/.sqlite vers le serveur
+// Permet aux utilisateurs authentifiés d'uploader des fichiers .db vers le serveur
 // et de télécharger la base de données actuellement active.
 
 import React, { useState, useContext, useRef } from 'react'
@@ -74,10 +74,10 @@ function DatabaseActions() {
         const file = e.target.files[0]
         if (!file) return
 
-        // Validation simple
+        // Validation simple : .db seul, comme le serveur, qui refuse toute autre extension
         const ext = file.name.substring(file.name.lastIndexOf('.')).toLowerCase()
-        if (ext !== '.db' && ext !== '.sqlite') {
-            alert('Le fichier doit être une base SQLite (.db ou .sqlite)')
+        if (ext !== '.db') {
+            alert('Le fichier doit être une base SQLite (.db)')
             return
         }
 
@@ -104,8 +104,9 @@ function DatabaseActions() {
 
             if (res.data.success) {
                 alert(`Upload réussi : ${res.data.filename}`)
-                // Connexion automatique à la nouvelle base
-                setTimeout(() => context.setDb(res.data.path), 500)
+                // Connexion automatique à la nouvelle base, par le nom que le serveur lui a donné
+                // (suffixe d'horodatage si le nom était pris) ; la réponse ne porte aucun chemin
+                setTimeout(() => context.setDb(res.data.filename), 500)
             }
         } catch (err) {
             const msg = await errorMessage(err, 'Erreur lors de l\'upload')
@@ -162,7 +163,7 @@ function DatabaseActions() {
                 type="file"
                 ref={fileInputRef}
                 style={{ display: 'none' }}
-                accept=".db,.sqlite"
+                accept=".db"
                 onChange={handleFileSelect}
             />
 

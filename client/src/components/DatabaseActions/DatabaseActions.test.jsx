@@ -1,7 +1,8 @@
 // Fichier: client/src/components/DatabaseActions/DatabaseActions.test.jsx
 // Description: Tests de l'envoi et du téléchargement d'une base, rendus sous un contexte simulé,
-// le client HTTP simulé : nom du fichier téléchargé, lu dans l'en-tête Content-Disposition, et
-// message d'erreur du serveur affiché quand l'envoi ou le téléchargement échoue.
+// le client HTTP simulé : nom du fichier téléchargé, lu dans l'en-tête Content-Disposition,
+// message d'erreur du serveur affiché quand l'envoi ou le téléchargement échoue, connexion à la
+// base envoyée par son nom, refus d'un fichier qui n'est pas en .db avant tout envoi.
 
 import React from 'react'
 import {act, fireEvent, wait} from '@testing-library/react'
@@ -44,6 +45,7 @@ afterEach(() => {
     if (console.warn.mockRestore) {
         console.warn.mockRestore()
     }
+    vi.useRealTimers()
 })
 
 const alerts = () => window.alert.mock.calls.map(([message]) => message)
@@ -150,4 +152,44 @@ test('failed upload shows the error message of the server', async () => {
 
     expect(http.post.mock.calls.map(([url]) => url)).toEqual(['/api/db/upload', '/api/db/upload'])
     expect(alerts()).toEqual(['Erreur : Fichier trop volumineux', 'Erreur : Nom de fichier invalide'])
+})
+
+// Chooses a file in the hidden input of the upload button
+const choose = async (container, file) => {
+    await act(async () => {
+        fireEvent.change(container.querySelector('input[type="file"]'), {target: {files: [file]}})
+        await flushPromises()
+    })
+}
+
+test('connects to the uploaded file by name', async () => {
+    vi.useFakeTimers()
+    // The answer of the server: the name it gave the file, a timestamp suffix when the name was
+    // taken, and no path
+    http.post.mockImplementation(() => Promise.resolve({
+        data: {success: true, filename: 'mwi_1765000000000.db', size: 15},
+    }))
+    const {container, context} = renderWithContext(<DatabaseActions/>, {isConnected: true})
+
+    await choose(container, new File(['SQLite format 3'], 'mwi.db'))
+    expect(alerts()).toEqual(['Upload réussi : mwi_1765000000000.db'])
+    expect(context().setDb).not.toHaveBeenCalled()
+    await act(async () => {
+        vi.advanceTimersByTime(500)
+        await flushPromises()
+    })
+
+    expect(context().setDb.mock.calls).toEqual([['mwi_1765000000000.db']])
+    expect(vi.getTimerCount()).toBe(0)
+})
+
+test('refuses a sqlite file before upload', async () => {
+    const {container} = renderWithContext(<DatabaseActions/>, {isConnected: true})
+
+    await choose(container, new File(['SQLite format 3'], 'corpus.sqlite'))
+
+    expect(http.post).not.toHaveBeenCalled()
+    expect(alerts()).toEqual(['Le fichier doit être une base SQLite (.db)'])
+    // The file picker offers .db files only: such a file is chosen only through "all files"
+    expect(container.querySelector('input[type="file"]').getAttribute('accept')).toBe('.db')
 })

@@ -17,7 +17,7 @@ import multer from 'multer' // Pour l'upload de fichiers
 import sqlite from 'sqlite3' // Pour l'instantané des bases téléchargées
 import DataQueries from './DataQueries.js' // Ajout de .js
 import authRoutes, { verifyToken } from './authRoutes.js'
-import { DATABASE_EXTENSIONS, dataRoot, positiveInteger, selectDatabase } from './databases.js'
+import { DatabaseError, dataRoot, positiveInteger, resolveDatabasePath, selectDatabase } from './databases.js'
 import { createRateLimiter, securityHeaders } from './security.js'
 
 const __filename = fileURLToPath(import.meta.url);
@@ -196,7 +196,8 @@ app.post('/api/connect', requireAuth, (req, res) => {
 // Routes Upload/Download de bases de données
 // ============================================
 
-// Lu une fois, à l'import : le transfert reste sur le dossier de son démarrage
+// Lu une fois, à l'import : l'envoi, les instantanés et le ménage restent sur le dossier de leur
+// démarrage. La base à télécharger se désigne, elle, comme à la connexion, sous dataRoot()
 const DATA_ROOT = dataRoot()
 const DEFAULT_MAX_SIZE_MB = 1100
 const DEFAULT_IDLE_TIMEOUT_S = 120
@@ -237,6 +238,11 @@ const uploadName = (name) => {
     }
 }
 
+// Extensions qu'admet l'envoi, en minuscules : .db seul. La connexion admet aussi .sqlite
+// (DATABASE_EXTENSIONS, databases.js) : l'extension d'une base envoyée est toujours admise à la
+// connexion, et une base .sqlite déjà en place se connecte encore.
+const UPLOAD_EXTENSIONS = ['.db']
+
 // Filtre de l'envoi : le nom est contrôlé avant tout appel au système de fichiers.
 // Sont refusés un caractère de contrôle ou de formatage (classes Unicode Cc et Cf : octet nul,
 // saut de ligne, U+0085, espace sans chasse, inversion du sens d'écriture), un séparateur de
@@ -250,9 +256,8 @@ const uploadFilter = (req, file, cb) => {
         || path.parse(name).name.trim() === '') {
         return cb(new ApiError(400, 'Nom de fichier invalide'))
     }
-    // La liste de la connexion : une base envoyée se connecte ensuite
-    if (!DATABASE_EXTENSIONS.includes(path.extname(name).toLowerCase())) {
-        return cb(new ApiError(400, 'Seuls les fichiers .db et .sqlite sont autorisés'))
+    if (!UPLOAD_EXTENSIONS.includes(path.extname(name).toLowerCase())) {
+        return cb(new ApiError(400, 'Seuls les fichiers .db sont autorisés'))
     }
     file.originalname = name
     cb(null, true)
@@ -419,7 +424,8 @@ const receiveUpload = (req, res, next) => {
 }
 
 // Route UPLOAD, réservée au rôle admin. Le rôle se contrôle avant la lecture du formulaire :
-// aucun fichier ne s'écrit avant le refus.
+// aucun fichier ne s'écrit avant le refus. La réponse donne le nom que le fichier a reçu sous
+// DATA_ROOT, par lequel POST /api/connect le désigne ensuite, et aucun chemin du serveur.
 app.post('/api/db/upload', requireAuth, requireRole('admin'), receiveUpload, (req, res, next) => {
     if (!req.file) {
         return res.status(400).json({ error: 'Aucun fichier fourni' })
@@ -432,13 +438,11 @@ app.post('/api/db/upload', requireAuth, requireRole('admin'), receiveUpload, (re
         fs.rmSync(req.file.path, { force: true })
         return next(placeErr)
     }
-    const filePath = path.join(DATA_ROOT, filename)
 
     console.log(`[Upload] ${req.user.username} → ${filename}`)
 
     res.json({
         success: true,
-        path: filePath,
         filename,
         size: req.file.size
     })
@@ -459,16 +463,6 @@ const contentDisposition = (name) => {
 const SQLITE_HEADER = Buffer.from('SQLite format 3\0')
 const NOT_A_DATABASE = "Le fichier n'est pas une base SQLite lisible"
 const NO_SPACE = 'Espace disque insuffisant pour préparer le téléchargement'
-
-// Ce que le téléchargement ne sert jamais : le dossier des instantanés et les envois en cours.
-// Les noms se comparent en minuscules : un volume insensible à la casse ouvre « .SNAPSHOTS »
-// comme « .snapshots », et la réponse ne doit pas dépendre du volume. Ils passent d'abord par la
-// normalisation de compatibilité d'Unicode : un tel volume ouvre aussi « .ſnapshots », dont le
-// s long (U+017F) est déjà une minuscule.
-const folded = (name) => name.normalize('NFKC').toLowerCase()
-const isReserved = (root, target) =>
-    folded(path.relative(root, target).split(path.sep)[0]) === SNAPSHOT_DIR
-    || /^\.upload-.*\.part$/.test(folded(path.basename(target)))
 
 // Une base SQLite commence par un en-tête de 16 octets. Le contrôle se fait ici parce que SQLite
 // prend un fichier vide pour une base vide, dont il ferait un instantané.
@@ -683,7 +677,11 @@ const sendSnapshot = async (req, res, source, filename, closed) => {
 const MAX_DOWNLOADS = 2
 let downloads = 0
 
-// Route DOWNLOAD, réservée au rôle admin ; Express la sert aussi pour HEAD
+// Route DOWNLOAD, réservée au rôle admin ; Express la sert aussi pour HEAD. La base se désigne
+// comme à la connexion : un nom de fichier .db ou .sqlite, ou un chemin absolu situé directement
+// sous DATA_ROOT. Un fichier d'un sous-dossier, celui des instantanés compris, ne se désigne donc
+// pas, même par un lien ; un envoi partiel ne se désigne pas sous son nom (.part), mais un lien .db
+// posé sous la racine y mène, comme à la connexion.
 app.get('/api/db/download', requireAuth, requireRole('admin'), (req, res, next) => {
     const requestedPath = req.query.path
 
@@ -692,55 +690,24 @@ app.get('/api/db/download', requireAuth, requireRole('admin'), (req, res, next) 
         return res.status(400).json({ error: 'Aucun chemin spécifié' })
     }
 
-    // Sécurité : le chemin doit désigner un fichier situé sous DATA_ROOT.
-    // Un préfixe commun ne suffit pas : "/data-autre" commence par "/data" sans être dessous.
-    const isUnder = (root, target) => {
-        const relative = path.relative(root, target)
-        return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
-    }
-    const normalizedPath = path.resolve(path.normalize(requestedPath))
-    const allowedRoot = path.resolve(DATA_ROOT)
-
-    if (!isUnder(allowedRoot, normalizedPath)) {
-        console.error(`[Download] Tentative d'accès hors DATA_ROOT: ${requestedPath}`)
-        return res.status(403).json({ error: 'Accès interdit' })
-    }
-
-    if (isReserved(allowedRoot, normalizedPath)) {
-        return res.status(403).json({ error: 'Accès interdit' })
-    }
-
-    // Un lien symbolique placé sous DATA_ROOT peut viser un fichier situé ailleurs
-    let realPath
-    let stats
+    // La règle de la connexion (resolveDatabasePath) : désignation et extension (400), confinement
+    // directement sous la racine, liens compris (403), fichier présent (404), racine absente (500).
+    // Un refus répond son statut et son message, qui ne portent aucun chemin.
+    let source
     try {
-        realPath = fs.realpathSync(normalizedPath)
-        stats = fs.statSync(realPath)
-    } catch (statErr) {
-        return res.status(404).json({ error: 'Fichier introuvable' })
+        source = resolveDatabasePath(requestedPath, dataRoot())
+    } catch (resolveErr) {
+        if (resolveErr instanceof DatabaseError) {
+            return res.status(resolveErr.status).json({ error: resolveErr.message })
+        }
+        return next(resolveErr)
     }
 
-    const realRoot = fs.realpathSync(allowedRoot)
-    if (!isUnder(realRoot, realPath)) {
-        console.error(`[Download] Lien sortant de DATA_ROOT: ${requestedPath}`)
-        return res.status(403).json({ error: 'Accès interdit' })
-    }
-
-    // Un lien, ou une autre casse du nom, peut aussi mener à un fichier réservé
-    if (isReserved(realRoot, realPath)) {
-        return res.status(403).json({ error: 'Accès interdit' })
-    }
-
-    // Un répertoire existe mais ne se lit pas comme un fichier : sans ce contrôle, sa lecture
-    // échouerait sur EISDIR.
-    if (!stats.isFile()) {
-        return res.status(404).json({ error: 'Fichier introuvable' })
-    }
-
-    const filename = path.basename(normalizedPath)
+    // Le nom du fichier que la désignation a résolu, celui que répond la connexion
+    const filename = path.basename(source)
     // Une requête HEAD ne demande pas d'instantané : elle ne prend pas de place
     if (req.method === 'HEAD') {
-        return sendSnapshot(req, res, realPath, filename).catch(next)
+        return sendSnapshot(req, res, source, filename).catch(next)
     }
 
     // En production, la route n'arrive ici qu'après la recherche d'un fichier statique : le client
@@ -775,7 +742,7 @@ app.get('/api/db/download', requireAuth, requireRole('admin'), (req, res, next) 
             resolve()
         })
     })
-    sendSnapshot(req, res, realPath, filename, closed)
+    sendSnapshot(req, res, source, filename, closed)
         .catch(next)
         .then(() => closed)
         .then(() => { downloads -= 1 })

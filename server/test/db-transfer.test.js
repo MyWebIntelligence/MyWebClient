@@ -19,6 +19,10 @@ let app
 let token // of an admin account
 
 const roleRefused = { status: 403, body: { error: "Accès réservé au rôle admin" } }
+// Refusals of the designation of a database to download, the words of POST /api/connect: a path
+// that is not directly under DATA_ROOT, and a name without the extension of a database.
+const outsideRoot = { status: 403, body: { error: "Base hors du dossier de données" } }
+const otherExtension = { status: 400, body: { error: "Seuls les fichiers .db et .sqlite se connectent" } }
 
 before(async () => {
     // In production, as in the image: the search for a static file of the path comes before every
@@ -430,18 +434,22 @@ test("POST /api/db/upload answers 400 without a file", async () => {
     assert.deepEqual(stored(), before)
 })
 
-test("POST /api/db/upload stores a .db file under DATA_ROOT and returns its absolute path (defect CLI-024)", async () => {
+test("POST /api/db/upload stores the file and answers its name only", async () => {
     const bytes = await databaseBytes()
-    const target = path.join(app.dataRoot, "stored.db")
 
     const response = await upload("stored.db", bytes)
+    const text = await response.text()
 
-    assert.equal(path.isAbsolute(target), true)
-    assert.deepEqual(await answer(response), {
+    // The name designates the database afterwards: the body says nothing of where the server
+    // keeps it, under no key, neither DATA_ROOT as given nor as the system resolves it.
+    assert.deepEqual({ status: response.status, body: JSON.parse(text) }, {
         status: 200,
-        body: { success: true, path: target, filename: "stored.db", size: bytes.length }
+        body: { success: true, filename: "stored.db", size: bytes.length }
     })
-    assertSameBytes(fs.readFileSync(target), bytes)
+    for (const root of [app.dataRoot, fs.realpathSync(app.dataRoot)]) {
+        assert.equal(text.includes(root), false, `${root} in ${text}`)
+    }
+    assertSameBytes(fs.readFileSync(path.join(app.dataRoot, "stored.db")), bytes)
 })
 
 test("POST /api/db/upload adds a timestamp suffix when the name is taken", async () => {
@@ -461,12 +469,11 @@ test("POST /api/db/upload adds a timestamp suffix when the name is taken", async
     assert.equal(Number(suffix[1]) >= sentAt && Number(suffix[1]) <= answeredAt, true, body.filename)
     assert.deepEqual(body, {
         success: true,
-        path: path.join(app.dataRoot, body.filename),
         filename: body.filename,
         size: second.length
     })
     assertSameBytes(fs.readFileSync(path.join(app.dataRoot, "taken.db")), first)
-    assertSameBytes(fs.readFileSync(body.path), second)
+    assertSameBytes(fs.readFileSync(path.join(app.dataRoot, body.filename)), second)
 })
 
 test("POST /api/db/upload gives a file each to two uploads of one name sent together", async () => {
@@ -497,7 +504,7 @@ test("POST /api/db/upload stores a file under a temporary name until the whole f
 
     assert.deepEqual(await sending.answered, {
         status: 200,
-        body: { success: true, path: path.join(app.dataRoot, "staged.db"), filename: "staged.db", size: bytes.length }
+        body: { success: true, filename: "staged.db", size: bytes.length }
     })
     assert.deepEqual(added(), ["staged.db"])
     assertSameBytes(fs.readFileSync(path.join(app.dataRoot, "staged.db")), bytes)
@@ -526,20 +533,35 @@ test("POST /api/db/upload answers 400 for another extension", async () => {
 
     assert.deepEqual(await answer(response), {
         status: 400,
-        body: { error: "Seuls les fichiers .db et .sqlite sont autorisés" }
+        body: { error: "Seuls les fichiers .db sont autorisés" }
     })
     assert.deepEqual(stored(), before)
 })
 
+test("POST /api/db/upload answers 400 for a .sqlite file", async () => {
+    // The upload takes .db only; the connection still takes a .sqlite database already in place.
+    const before = stored()
+
+    for (const name of ["engine.sqlite", "ENGINE.SQLite"]) {
+        const response = await upload(name, await databaseBytes())
+
+        assert.deepEqual(await answer(response), {
+            status: 400,
+            body: { error: "Seuls les fichiers .db sont autorisés" }
+        }, name)
+    }
+    assert.deepEqual(stored(), before)
+})
+
 test("POST /api/db/upload answers 400 for a .sqlite3 file, which the connection refuses too", async () => {
-    // One list of extensions for the upload and the connection: a database sent always connects.
+    // The extension the upload takes is one the connection takes: a database sent always connects.
     const before = stored()
 
     const response = await upload("engine.sqlite3", await databaseBytes())
 
     assert.deepEqual(await answer(response), {
         status: 400,
-        body: { error: "Seuls les fichiers .db et .sqlite sont autorisés" }
+        body: { error: "Seuls les fichiers .db sont autorisés" }
     })
     assert.deepEqual(stored(), before)
 })
@@ -617,7 +639,7 @@ test("POST /api/db/upload keeps the end of a file name that comes with a path", 
 
         assert.deepEqual(await answer(response), {
             status: 200,
-            body: { success: true, path: path.join(app.dataRoot, name), filename: name, size: bytes.length }
+            body: { success: true, filename: name, size: bytes.length }
         })
     }
 })
@@ -638,7 +660,7 @@ test("POST /api/db/upload stores a file under the name its client sent in UTF-8"
 
         assert.deepEqual(await answer(response), {
             status: 200,
-            body: { success: true, path: path.join(app.dataRoot, name), filename: name, size: bytes.length }
+            body: { success: true, filename: name, size: bytes.length }
         })
         assert.equal(stored().includes(name), true, name)
     }
@@ -695,7 +717,7 @@ test("POST /api/db/upload accepts a file of exactly MAX_UPLOAD_SIZE_MB and answe
 
     assert.deepEqual(await answer(atTheLimit), {
         status: 200,
-        body: { success: true, path: path.join(app.dataRoot, "at-the-limit.db"), filename: "at-the-limit.db", size: megabyte }
+        body: { success: true, filename: "at-the-limit.db", size: megabyte }
     })
     assert.deepEqual(await answer(oneByteMore), { status: 413, body: { error: "Fichier trop volumineux" } })
     assert.deepEqual(stored().filter(name => !before.includes(name)), ["at-the-limit.db"])
@@ -718,7 +740,7 @@ test("POST /api/db/upload keeps the default limit and logs a line when MAX_UPLOA
         // A value that is not a number used to make the server answer 200 and store an empty file.
         assert.deepEqual(await answer(response), {
             status: 200,
-            body: { success: true, path: path.join(app.dataRoot, name), filename: name, size: bytes.length }
+            body: { success: true, filename: name, size: bytes.length }
         }, value)
         assert.equal(fs.statSync(path.join(app.dataRoot, name)).size, bytes.length, value)
         assert.equal(reports(), index + 1, value)
@@ -733,7 +755,7 @@ test("POST /api/db/upload creates DATA_ROOT when it is missing", async (t) => {
 
     assert.deepEqual(await answer(response), {
         status: 200,
-        body: { success: true, path: path.join(app.dataRoot, "first.db"), filename: "first.db", size: bytes.length }
+        body: { success: true, filename: "first.db", size: bytes.length }
     })
     assertSameBytes(fs.readFileSync(path.join(app.dataRoot, "first.db")), bytes)
 })
@@ -856,8 +878,8 @@ test("GET /api/db/download answers 403 outside DATA_ROOT", async () => {
     const direct = await download(app.adminDbPath)
     const climbing = await download(`${app.dataRoot}${path.sep}..${path.sep}${path.basename(app.adminDbPath)}`)
 
-    assert.deepEqual(await answer(direct), { status: 403, body: { error: "Accès interdit" } })
-    assert.deepEqual(await answer(climbing), { status: 403, body: { error: "Accès interdit" } })
+    assert.deepEqual(await answer(direct), outsideRoot)
+    assert.deepEqual(await answer(climbing), outsideRoot)
 })
 
 test("GET /api/db/download answers 403 for a sibling directory that shares the DATA_ROOT prefix", async () => {
@@ -869,19 +891,19 @@ test("GET /api/db/download answers 403 for a sibling directory that shares the D
 
     const response = await download(file)
 
-    assert.deepEqual(await answer(response), { status: 403, body: { error: "Accès interdit" } })
+    assert.deepEqual(await answer(response), outsideRoot)
 })
 
 test("GET /api/db/download answers 403, not 404, for a missing file in a directory that shares the DATA_ROOT prefix", async () => {
-    // Nothing exists at this path, so the check on the real path has nothing to resolve: only the
-    // comparison of the path with DATA_ROOT, one whole directory name at a time, refuses it.
+    // Nothing exists at this path, not even its directory: the path is refused as outside DATA_ROOT
+    // before the file is looked for, although its text begins with that of DATA_ROOT.
     const file = path.join(`${app.dataRoot}-nowhere`, "missing.db")
     assert.equal(file.startsWith(app.dataRoot), true)
     assert.equal(fs.existsSync(path.dirname(file)), false)
 
     const response = await download(file)
 
-    assert.deepEqual(await answer(response), { status: 403, body: { error: "Accès interdit" } })
+    assert.deepEqual(await answer(response), outsideRoot)
 })
 
 test("GET /api/db/download answers 403 for a link that leaves DATA_ROOT", async () => {
@@ -890,10 +912,10 @@ test("GET /api/db/download answers 403 for a link that leaves DATA_ROOT", async 
 
     const response = await download(link)
 
-    assert.deepEqual(await answer(response), { status: 403, body: { error: "Accès interdit" } })
+    assert.deepEqual(await answer(response), outsideRoot)
 })
 
-test("GET /api/db/download answers 403 for the snapshots directory and for a partial upload", async (t) => {
+test("GET /api/db/download answers 403 or 400 for the snapshots directory and for a partial upload", async (t) => {
     fs.mkdirSync(snapshotsDir(), { recursive: true })
     const held = path.join(snapshotsDir(), "held.db")
     const partial = path.join(app.dataRoot, ".upload-0123456789abcdef.part")
@@ -903,21 +925,21 @@ test("GET /api/db/download answers 403 for the snapshots directory and for a par
     fs.symlinkSync(held, link)
     t.after(() => [held, partial, link].forEach(file => fs.rmSync(file)))
     const refused = {
-        "the directory": snapshotsDir(),
-        "a database in the directory": held,
-        "a missing file in the directory": path.join(snapshotsDir(), "missing.db"),
-        "a link to a database in the directory": link,
-        "a partial upload": partial
+        "the directory": [snapshotsDir(), otherExtension],
+        "a database in the directory": [held, outsideRoot],
+        "a missing file in the directory": [path.join(snapshotsDir(), "missing.db"), outsideRoot],
+        "a link to a database in the directory": [link, outsideRoot],
+        "a partial upload": [partial, otherExtension]
     }
 
-    for (const [label, file] of Object.entries(refused)) {
+    for (const [label, [file, expected]] of Object.entries(refused)) {
         const response = await download(file)
 
-        assert.deepEqual(await answer(response), { status: 403, body: { error: "Accès interdit" } }, label)
+        assert.deepEqual(await answer(response), expected, label)
     }
 })
 
-test("GET /api/db/download answers 403 for the snapshots directory and for a partial upload in any letter case, present or not", async (t) => {
+test("GET /api/db/download answers 403 or 400 for the snapshots directory and for a partial upload in any letter case, present or not", async (t) => {
     fs.mkdirSync(snapshotsDir(), { recursive: true })
     const held = path.join(snapshotsDir(), "cased.db")
     const partial = path.join(app.dataRoot, ".upload-0123456789abcdef.part")
@@ -926,35 +948,35 @@ test("GET /api/db/download answers 403 for the snapshots directory and for a par
     t.after(() => [held, partial].forEach(file => fs.rmSync(file)))
     // On a volume that ignores the case of names, the first and the fourth are the two files above.
     const refused = {
-        "a database in the directory": path.join(app.dataRoot, ".SNAPSHOTS", "cased.db"),
-        "a missing file in the directory": path.join(app.dataRoot, ".Snapshots", "missing.db"),
-        "the directory": path.join(app.dataRoot, ".SNAPSHOTS"),
-        "a partial upload": path.join(app.dataRoot, ".UPLOAD-0123456789ABCDEF.PART"),
-        "a missing partial upload": path.join(app.dataRoot, ".UPLOAD-ab.PART"),
+        "a database in the directory": [path.join(app.dataRoot, ".SNAPSHOTS", "cased.db"), outsideRoot],
+        "a missing file in the directory": [path.join(app.dataRoot, ".Snapshots", "missing.db"), outsideRoot],
+        "the directory": [path.join(app.dataRoot, ".SNAPSHOTS"), otherExtension],
+        "a partial upload": [path.join(app.dataRoot, ".UPLOAD-0123456789ABCDEF.PART"), otherExtension],
+        "a missing partial upload": [path.join(app.dataRoot, ".UPLOAD-ab.PART"), otherExtension],
         // Letters that are no upper case of the expected ones, and that Unicode holds for the same:
         // a volume may open the directory under the first of these names (seen on APFS).
-        "a database in the directory, written with a long s (U+017F)": path.join(app.dataRoot, ".ſnapshots", "cased.db"),
-        "a missing file in the directory, written with a long s": path.join(app.dataRoot, ".ſnapshots", "x.db"),
-        "a missing partial upload, written with a full-width p (U+FF50)": path.join(app.dataRoot, ".upload-ab.ｐart")
+        "a database in the directory, written with a long s (U+017F)": [path.join(app.dataRoot, ".ſnapshots", "cased.db"), outsideRoot],
+        "a missing file in the directory, written with a long s": [path.join(app.dataRoot, ".ſnapshots", "x.db"), outsideRoot],
+        "a missing partial upload, written with a full-width p (U+FF50)": [path.join(app.dataRoot, ".upload-ab.ｐart"), otherExtension]
     }
 
-    for (const [label, file] of Object.entries(refused)) {
+    for (const [label, [file, expected]] of Object.entries(refused)) {
         const response = await download(file)
 
-        assert.equal(response.status, 403, label)
-        assert.deepEqual(await answer(response), { status: 403, body: { error: "Accès interdit" } }, label)
+        assert.equal(response.status, expected.status, label)
+        assert.deepEqual(await answer(response), expected, label)
     }
 })
 
-test("GET /api/db/download answers 404 for a directory and the server keeps answering", async () => {
+test("GET /api/db/download answers 404 for a directory, 403 for DATA_ROOT itself, and the server keeps answering", async () => {
     const directory = path.join(app.dataRoot, "folder.db")
     fs.mkdirSync(directory)
 
     const onDirectory = await download(directory)
     const onRoot = await download(app.dataRoot)
 
-    assert.deepEqual(await answer(onDirectory), { status: 404, body: { error: "Fichier introuvable" } })
-    assert.deepEqual(await answer(onRoot), { status: 404, body: { error: "Fichier introuvable" } })
+    assert.deepEqual(await answer(onDirectory), { status: 404, body: { error: "Base introuvable" } })
+    assert.deepEqual(await answer(onRoot), outsideRoot)
     // Reading a directory used to raise EISDIR on a stream nobody listened to: the process went down.
     const afterwards = await download(path.join(app.dataRoot, "missing.db"))
     assert.equal(afterwards.status, 404)
@@ -981,13 +1003,26 @@ test("GET /api/db/download answers 500 when the file cannot be read and the serv
 test("GET /api/db/download answers 404 for a missing file", async () => {
     const response = await download(path.join(app.dataRoot, "missing.db"))
 
-    assert.deepEqual(await answer(response), { status: 404, body: { error: "Fichier introuvable" } })
+    assert.deepEqual(await answer(response), { status: 404, body: { error: "Base introuvable" } })
+})
+
+test("GET /api/db/download answers 400 for another extension", async () => {
+    // A database of the engine under a name the connection refuses: the extension alone decides.
+    const file = path.join(app.dataRoot, "engine.txt")
+    await placeDatabase(file)
+
+    const response = await download(file)
+    const answered = await answer(response)
+
+    assert.equal(response.headers.get("content-disposition"), null)
+    assert.deepEqual(answered, otherExtension)
 })
 
 test("GET /api/db/download answers 422 for a file that is not a readable SQLite database", async () => {
     const database = await databaseBytes()
     const files = {
-        "notes.txt": Buffer.from("plain text, not a database\n".repeat(40)),
+        // Plain text under the extension of a database: under another one, it is refused with 400
+        "notes.db": Buffer.from("plain text, not a database\n".repeat(40)),
         "empty.db": Buffer.alloc(0),
         "shorter-than-a-header.db": database.subarray(0, 10),
         // The sixteen bytes of the header are those of a database: SQLite refuses what follows.
@@ -1192,7 +1227,7 @@ test("GET /api/db/download serves a forged file whose table tree loops as the 51
     assert.equal(sent.status, 200)
 
     // A copy that scans the table would not end: the request is bounded, as every request of the suite.
-    const response = await download(sent.body.path)
+    const response = await download(sent.body.filename)
     const received = Buffer.from(await response.arrayBuffer())
 
     assert.equal(response.status, 200)
@@ -1459,7 +1494,7 @@ test("GET /api/db/download gives a place back once, and once only, however the d
     const database = await placeDatabase(file)
     const cut = path.join(app.dataRoot, "cut-places.db")
     fs.writeFileSync(cut, database.subarray(0, Math.floor(database.length / 2)))
-    const text = path.join(app.dataRoot, "places.txt")
+    const text = path.join(app.dataRoot, "places-text.db")
     fs.writeFileSync(text, "plain text, not a database\n")
     const answered = async (target, status) => {
         const response = await download(target)
@@ -1471,7 +1506,7 @@ test("GET /api/db/download gives a place back once, and once only, however the d
         "a path outside DATA_ROOT": () => answered(app.adminDbPath, 403),
         "a path in the snapshots directory": () => answered(path.join(snapshotsDir(), "any.db"), 403),
         "a missing file": () => answered(path.join(app.dataRoot, "missing.db"), 404),
-        "a directory": () => answered(app.dataRoot, 404),
+        "DATA_ROOT itself": () => answered(app.dataRoot, 403),
         "a file without the header of a database": () => answered(text, 422),
         "a file SQLite gives up on while it copies": () => answered(cut, 422),
         // Root reads any file: the read cannot fail this way.
@@ -1805,7 +1840,7 @@ test("HEAD /api/db/download runs the checks of GET and names the file as GET doe
     const largeFile = await largeDatabase()
     const file = path.join(app.dataRoot, "asked.db")
     await placeDatabase(file)
-    const text = path.join(app.dataRoot, "asked.txt")
+    const text = path.join(app.dataRoot, "asked-text.db")
     fs.writeFileSync(text, "plain text, not a database\n")
     const head = (target, headers = bearer()) => app.request(downloadRoute(target), { method: "HEAD", headers })
     const sent = await download(file)
@@ -1899,7 +1934,7 @@ test("POST /api/db/upload and GET /api/db/download go on, and log a line, when t
     })
 
     const sent = await answer(await upload("unswept.db", bytes))
-    const response = await download(sent.body.path)
+    const response = await download(sent.body.filename)
     const received = await response.arrayBuffer()
     removal.mock.restore()
 
@@ -1947,7 +1982,7 @@ test("POST /api/db/upload and GET /api/db/download remove the old partial upload
     assert.deepEqual(remaining([partial, snapshotsDir()]), [], "after an upload")
 
     leftover(partial, 2 * hour)
-    const response = await download(sent.body.path)
+    const response = await download(sent.body.filename)
 
     assert.equal(response.status, 200)
     assert.equal((await response.arrayBuffer()).byteLength, bytes.length)
@@ -1980,7 +2015,7 @@ test("POST /api/db/upload and GET /api/db/download leave alone what stands for t
     assert.deepEqual(remaining([beside, partial]), [beside], "after an upload")
 
     leftover(partial, 2 * hour)
-    const response = await download(sent.body.path)
+    const response = await download(sent.body.filename)
 
     assert.equal(response.status, 200)
     assert.equal((await response.arrayBuffer()).byteLength, bytes.length)
@@ -2041,7 +2076,7 @@ test("POST /api/db/upload and GET /api/db/download remove nothing but old plain 
     assert.deepEqual(remaining(foreign), foreign, "after an upload")
 
     left = own()
-    const response = await download(sent.body.path)
+    const response = await download(sent.body.filename)
 
     assert.equal(response.status, 200)
     assert.equal((await response.arrayBuffer()).byteLength, bytes.length)
