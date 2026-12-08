@@ -3,11 +3,14 @@
 // tree received by POST /api/tags and the fields received by POST /api/updateTag follow before
 // anything is written. Each error names the rule it breaks and, in a tree, the index path of the
 // node: [0, 2] is the third child of the first tag, the empty path is the tree itself. Then the
-// position that POST /api/tagContent stores for a tagged content (resolvePosition).
+// position that POST /api/tagContent stores for a tagged content (resolvePosition), and what
+// POST /api/readable writes: readable_at in the form of the engine (engineTimestamp), and the
+// positions of the tagged contents of the expression on its new readable text
+// (realignTaggedContent).
 
 import test from "node:test"
 import assert from "node:assert/strict"
-import { resolvePosition, validateTagFields, validateTagTree } from "../src/annotationRules.js"
+import { engineTimestamp, realignTaggedContent, resolvePosition, validateTagFields, validateTagTree } from "../src/annotationRules.js"
 
 test("accepts a three level tree", () => {
     // Tags read from GET /api/tags carry more fields than the rules read; a new tag has no id; a
@@ -247,4 +250,66 @@ test("counts positions in code points", () => {
     assert.deepEqual(resolvePosition(smiles, "\u{1F642}\u{1F642}", 0, 0), { start: 0, end: 2 })
     // Characters of the basic plane, accented or not, are one unit and one code point.
     assert.deepEqual(resolvePosition("Été à Lüe, puis l'été.", "Lüe", 0, 0), { start: 6, end: 9 })
+})
+
+test("formats a date as the engine does", () => {
+    // The engine writes readable_at through peewee with datetime.now(): local time without a zone,
+    // six digits of fraction, as "2026-06-11 19:59:23.099841". A JavaScript date has milliseconds
+    // only: three zeros follow them.
+    assert.equal(engineTimestamp(new Date(2026, 0, 5, 7, 3, 9, 42)), "2026-01-05 07:03:09.042000")
+    assert.equal(engineTimestamp(new Date(2026, 5, 11, 19, 59, 23, 99)), "2026-06-11 19:59:23.099000")
+    assert.equal(engineTimestamp(new Date(2026, 11, 31, 23, 59, 59, 999)), "2026-12-31 23:59:59.999000")
+    assert.equal(engineTimestamp(new Date(2027, 0, 1, 0, 0, 0, 0)), "2027-01-01 00:00:00.000000")
+    // Local time, and not UTC, whatever the zone of the machine that runs the tests: under a zone
+    // 5 h 30 ahead of UTC, the same instant reads 5 h 30 later, a day later near midnight.
+    const zone = process.env.TZ
+    process.env.TZ = "Asia/Kolkata"
+    try {
+        assert.equal(engineTimestamp(new Date(Date.UTC(2026, 0, 5, 7, 3, 9, 42))), "2026-01-05 12:33:09.042000")
+        assert.equal(engineTimestamp(new Date(Date.UTC(2026, 11, 31, 20, 0, 0, 0))), "2027-01-01 01:30:00.000000")
+    } finally {
+        if (zone === undefined) {
+            delete process.env.TZ
+        } else {
+            process.env.TZ = zone
+        }
+    }
+})
+
+test("lists the extracts whose text left the readable", () => {
+    // A new readable text with an emoji at its head, one code point and two UTF-16 units: the
+    // stored bounds, in code points, are one less than the indices of the text after it.
+    const rewritten = "\u{1F642} Rewritten: one excerpt, then the first excerpt, a smile, and an excerpt at the end"
+    const rows = [
+        // Once in the new text, elsewhere: its new place, in code points.
+        { id: 1, text: "first excerpt", from_char: 4, to_char: 17 },
+        // Gone from the new text.
+        { id: 2, text: "second excerpt", from_char: 35, to_char: 49 },
+        // Three times in the new text, the stored bounds on the third: kept, once converted.
+        { id: 3, text: "excerpt", from_char: 66, to_char: 73 },
+        // Three times, and the stored bounds on none of them.
+        { id: 4, text: "excerpt", from_char: 10, to_char: 17 },
+        // Already marked unknown: found once now, or still absent.
+        { id: 5, text: "smile", from_char: -1, to_char: -1 },
+        { id: 6, text: "frown", from_char: -1, to_char: -1 },
+        // At the very end of the text: kept.
+        { id: 7, text: "the end", from_char: 77, to_char: 84 },
+        // Bounds beyond the text, or inverted: the text is looked for.
+        { id: 8, text: "smile", from_char: 200, to_char: 205 },
+        { id: 9, text: "first excerpt", from_char: 17, to_char: 4 }
+    ]
+    assert.deepEqual(realignTaggedContent(rewritten, rows), {
+        updates: [
+            { id: 1, start: 35, end: 48 },
+            { id: 2, start: -1, end: -1 },
+            { id: 4, start: -1, end: -1 },
+            { id: 5, start: 52, end: 57 },
+            { id: 8, start: 52, end: 57 },
+            { id: 9, start: 35, end: 48 }
+        ],
+        unmatched: [2, 4, 6]
+    })
+    // An empty readable text keeps no extract; an expression without extracts has nothing to do.
+    assert.deepEqual(realignTaggedContent("", [rows[0], rows[5]]), { updates: [{ id: 1, start: -1, end: -1 }], unmatched: [1, 6] })
+    assert.deepEqual(realignTaggedContent(rewritten, []), { updates: [], unmatched: [] })
 })

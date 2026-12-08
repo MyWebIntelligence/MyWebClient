@@ -9,7 +9,7 @@
 import crypto from "crypto" // Pour l'identifiant d'une réponse d'erreur
 import Mercury from "@postlight/mercury-parser" // Utilisé pour extraire le contenu "lisible" d'URLs
 import { connectDatabase, withTransaction } from "./databases.js"
-import { resolvePosition, validateTagFields, validateTagTree } from "./annotationRules.js"
+import { engineTimestamp, realignTaggedContent, resolvePosition, validateTagFields, validateTagTree } from "./annotationRules.js"
 
 // La base de chaque requête est `req.db`, posée par le middleware selectDatabase de databases.js
 // d'après l'en-tête X-MWI-Database : la connexion de la base que la requête nomme, partagée par
@@ -592,8 +592,28 @@ const DataQueries = {
         })
     }),
 
+    /**
+     * API Route: POST /api/readable
+     * Enregistre le texte lisible d'une expression dans une transaction (withTransaction), et
+     * répond après sa validation. Avant toute connexion : l'identifiant est présent et numérique,
+     * le contenu est présent et est une chaîne, vide permise. Puis, sur la connexion de la
+     * transaction, qui attend son tour dans la file du fichier, et jamais sur la connexion
+     * partagée : le texte s'écrit avec readable_at, l'heure locale sous la forme qu'écrit le moteur
+     * (engineTimestamp, annotationRules.js) ; une expression absente répond 404. Les contenus
+     * tagués de l'expression se lisent ensuite et se recalent sur le nouveau texte
+     * (realignTaggedContent, E2) : chacun garde ses bornes si elles redonnent son texte, sinon
+     * prend l'occurrence unique de son texte, sinon -1 et -1 ; seules les bornes qui changent
+     * s'écrivent. La pertinence de l'expression, que le moteur calcule sur le texte lisible, n'est
+     * pas recalculée : la réponse le dit.
+     * @param {object} req - L'objet requête Express. `req.body` : `{id, content}`.
+     * @param {object} res - L'objet réponse Express. Retourne `{saved: true, relevanceStale: true,
+     * unmatchedTaggedContent}`, les identifiants des contenus tagués de l'expression dont la
+     * position est inconnue (-1 et -1) après le recalage, dans l'ordre des identifiants. 400 pour
+     * un paramètre absent, un identifiant non numérique ou un contenu qui n'est pas une chaîne ;
+     * 404 si l'expression n'existe pas ; 503 si un autre processus tient la base au-delà de
+     * DB_BUSY_TIMEOUT_MS, 500 sinon.
+     */
     saveReadable: (req, res) => dbCheck(res, () => {
-        const db = req.db
         if (!req.body.id || req.body.content === undefined) {
             console.error("Missing id or content for saveReadable");
             res.status(400).json({ error: "Missing required parameters: id and content" });
@@ -605,30 +625,31 @@ const DataQueries = {
             res.status(400).json({ error: "Invalid parameter: id must be a number" });
             return;
         }
-
-        try {
-            db.run(
-                'UPDATE expression SET readable = ?, readable_at = ? WHERE id = ?',
-                [req.body.content, (new Date()).toISOString(), expressionId],
-                function(err) { 
-                    if (err) {
-                        console.error(`Error : ${err.message} on processing readable #${expressionId}`);
-                        sendDbError(res, err, "Database error in saveReadable");
-                    } else if (this.changes === 0) {
-                        console.warn(`No rows updated for saveReadable on expression #${expressionId}. It might not exist.`);
-                        res.status(404).json({ error: `Expression with id ${expressionId} not found for saving readable content.` });
-                    }
-                    else {
-                        const byteSize = Buffer.from(req.body.content).length;
-                        console.log(`Saved ${byteSize} bytes from readable #${expressionId}`);
-                        res.json(true);
-                    }
-                }
-            )
-        } catch (err) { 
-            console.error(`Exception in saveReadable for expression #${expressionId}:`, err);
-            sendDbError(res, err, "Server exception during saveReadable");
+        // Un contenu qui n'est pas une chaîne s'écrivait, puis arrêtait le processus (E7)
+        const content = req.body.content;
+        if (typeof content !== 'string') {
+            console.error("Invalid content for saveReadable:", typeof content);
+            res.status(400).json({ error: "Invalid parameter: content must be a string" });
+            return;
         }
+
+        withTransaction(req, async ({ run, all }) => {
+            const { changes } = await run('UPDATE expression SET readable = ?, readable_at = ? WHERE id = ?', [content, engineTimestamp(new Date()), expressionId]);
+            if (changes === 0) {
+                console.warn(`No rows updated for saveReadable on expression #${expressionId}. It might not exist.`);
+                return { status: 404, body: { error: `Expression with id ${expressionId} not found for saving readable content.` } };
+            }
+            const rows = await all('SELECT id, text, from_char, to_char FROM taggedcontent WHERE expression_id = ? ORDER BY id', [expressionId]);
+            const { updates, unmatched } = realignTaggedContent(content, rows);
+            for (const { id, start, end } of updates) {
+                await run('UPDATE taggedcontent SET from_char = ?, to_char = ? WHERE id = ?', [start, end, id]);
+            }
+            return { status: 200, body: { saved: true, relevanceStale: true, unmatchedTaggedContent: unmatched } };
+        }).then(
+            // La connexion de la transaction est fermée : la réponse part après la dernière instruction
+            ({ status, body }) => res.status(status).json(body),
+            err => sendDbError(res, err, "Database error in saveReadable")
+        );
     }),
 
     /**

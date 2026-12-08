@@ -36,6 +36,11 @@ const textarea = container => container.querySelector('textarea')
 const readView = container => container.querySelector('.markdown-editor-content')
 // The Save button of the tagging popup, next to its tag list
 const popupSave = container => container.querySelector('.input-group-append button')
+// The lines of the notice shown after a save, null without notice
+const notice = container => {
+    const alert = container.querySelector('[role="alert"]')
+    return alert && [...alert.querySelectorAll('p')].map(line => line.textContent)
+}
 
 // The selection of jsdom, put back after each test
 const realGetSelection = window.getSelection
@@ -578,6 +583,76 @@ test('failed save keeps changed flag', async () => {
     ])
     expect(textarea(container).value).toBe('edited text')
     expect(button(container, 'Save').disabled).toBe(false)
+})
+
+test('save shows the stale relevance notice', async () => {
+    let answer
+    const {container, updateContext} = render({
+        saveReadable: vi.fn(() => new Promise(resolve => { answer = resolve })),
+    })
+    // The answer of the server: the relevance is not computed again on save
+    const saved = {saved: true, relevanceStale: true, unmatchedTaggedContent: []}
+    fireEvent.click(button(container, 'Edit'))
+    edit(container, 'edited text')
+
+    fireEvent.click(button(container, 'Save'))
+    // No notice while the server has not answered
+    expect(notice(container)).toBeNull()
+    await act(async () => {
+        answer(saved)
+        await flushPromises()
+    })
+
+    expect(notice(container)).toEqual([
+        'Relevance is out of date until land consolidate runs.',
+        '0 tagged content(s) no longer located in the text.',
+    ])
+    // The same expression loaded again, as after tagging an excerpt: the notice stays
+    updateContext({currentExpression: {...EXPRESSION}, currentExpressionTS: 2})
+    expect(notice(container)).not.toBeNull()
+    // Another expression opened: the notice, about expression 7, goes
+    updateContext({currentExpression: {...EXPRESSION, id: 8, readable: 'Eight text'}, currentExpressionTS: 3})
+    expect(notice(container)).toBeNull()
+    // A save of expression 8 answered once expression 9 is open shows nothing in expression 9
+    edit(container, 'edited eight')
+    fireEvent.click(button(container, 'Save'))
+    updateContext({currentExpression: {...EXPRESSION, id: 9, readable: 'Nine text'}, currentExpressionTS: 4})
+    await act(async () => {
+        answer(saved)
+        await flushPromises()
+    })
+    expect(notice(container)).toBeNull()
+})
+
+test('save states how many extracts left the text', async () => {
+    let answer
+    const {container} = render({
+        saveReadable: vi.fn(() => new Promise(resolve => { answer = resolve })),
+    })
+    const save = async unmatched => {
+        fireEvent.click(button(container, 'Save'))
+        await act(async () => {
+            answer({saved: true, relevanceStale: true, unmatchedTaggedContent: unmatched})
+            await flushPromises()
+        })
+    }
+    fireEvent.click(button(container, 'Edit'))
+    edit(container, 'edited text')
+
+    // Two tagged contents, 4 and 9, whose text the server no longer locates in the saved text
+    await save([4, 9])
+    expect(notice(container)).toEqual([
+        'Relevance is out of date until land consolidate runs.',
+        '2 tagged content(s) no longer located in the text.',
+    ])
+
+    // The notice follows the last save, none left out of the text included
+    edit(container, 'edited text, then more')
+    await save([])
+    expect(notice(container)).toEqual([
+        'Relevance is out of date until land consolidate runs.',
+        '0 tagged content(s) no longer located in the text.',
+    ])
 })
 
 test('escape and arrows offer to save then navigate', async () => {

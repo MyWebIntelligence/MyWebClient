@@ -8,6 +8,7 @@ import test, { after, afterEach, before, beforeEach } from "node:test"
 import assert from "node:assert/strict"
 import { setTimeout as delay } from "node:timers/promises"
 import { authed, connectFreshDb, openDb, startApp } from "./helpers.js"
+import { engineTimestamp } from "../src/annotationRules.js"
 
 let app
 let db // second connection to the database the server writes
@@ -204,18 +205,49 @@ test("GET /api/deleteTaggedContent answers 404 and deletes nothing", async () =>
     assert.deepEqual(await contentRows(), seedContents)
 })
 
-test("POST /api/readable writes the text and an ISO readable_at (defect CLI-036)", async () => {
+test("POST /api/readable writes readable_at in the engine format", async () => {
     const content = "# Bravo page\n\nRewritten text."
-    const sent = new Date().toISOString()
+    const sent = engineTimestamp(new Date())
     const res = await post("/api/readable", { id: 3, content })
-    const answered = new Date().toISOString()
+    const answered = engineTimestamp(new Date())
 
-    await assertAnswer(res, 200, true)
+    // Expression 3 has no tagged content.
+    await assertAnswer(res, 200, { saved: true, relevanceStale: true, unmatchedTaggedContent: [] })
     const row = await readableOf(3)
     assert.equal(row.readable, content)
-    // The seeded dates read "2026-01-05 10:02:00"; the server writes the T, the milliseconds and the Z.
-    assert.match(row.readable_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+    // The form the engine writes, local time and six digits of fraction; the server wrote the ISO
+    // form, with the T, three digits and the Z (defect CLI-036).
+    assert.match(row.readable_at, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}$/)
     assert.ok(sent <= row.readable_at && row.readable_at <= answered, row.readable_at)
+})
+
+test("POST /api/readable reports stale relevance and the unmatched tagged content", async () => {
+    // Tagged content 4 is marked unknown, as POST /api/tagContent stores a repeated text: still
+    // repeated in the new text, it stays unknown and is listed with the excerpt that left.
+    await db.run("INSERT INTO taggedcontent (id, tag_id, expression_id, text, from_char, to_char) VALUES (4, 3, 1, 'excerpt', -1, -1)")
+    const res = await post("/api/readable", { id: 1, content: "The first excerpt stays; the other excerpt left." })
+
+    await assertAnswer(res, 200, { saved: true, relevanceStale: true, unmatchedTaggedContent: [2, 4] })
+})
+
+test("POST /api/readable realigns or marks the positions of the expression extracts", async () => {
+    // Tagged content 4 is the first "excerpt" of the seeded text of expression 1, at [10, 17).
+    await db.run("INSERT INTO taggedcontent (id, tag_id, expression_id, text, from_char, to_char) VALUES (4, 3, 1, 'excerpt', 10, 17)")
+    // An emoji at the head of the new text, one code point and two UTF-16 units: "first excerpt"
+    // moves to [17, 30) in code points, [18, 31) in UTF-16 units; "second excerpt" is gone;
+    // "excerpt" is there twice, and [10, 17) no longer gives it back.
+    const content = "\u{1F642} Rewritten: the first excerpt now comes after an excerpt of another kind."
+    const res = await post("/api/readable", { id: 1, content })
+
+    assert.equal(res.status, 200)
+    assert.equal((await readableOf(1)).readable, content)
+    // The texts stay; tagged content 3, of expression 2, does not move.
+    assert.deepEqual(await contentRows(), [
+        { id: 1, tag_id: 2, expression_id: 1, text: "first excerpt", from_char: 17, to_char: 30 },
+        { id: 2, tag_id: 3, expression_id: 1, text: "second excerpt", from_char: -1, to_char: -1 },
+        seedContents[2],
+        { id: 4, tag_id: 3, expression_id: 1, text: "excerpt", from_char: -1, to_char: -1 }
+    ])
 })
 
 test("POST /api/readable answers 404 for an unknown expression", async () => {
@@ -229,6 +261,21 @@ test("POST /api/readable answers 400 without content", async () => {
 
     await assertAnswer(res, 400, { error: "Missing required parameters: id and content" })
     assert.deepEqual(await readableOf(3), { readable: null, readable_at: null })
+})
+
+test("POST /api/readable answers 400 for a content that is not a text and keeps the stored one", async () => {
+    // Such a content was written, then stopped the server process (E7).
+    const stored = await readableOf(1)
+    for (const content of [42, null, true, ["text"], { text: "Rewritten text." }]) {
+        const res = await post("/api/readable", { id: 1, content })
+        await assertAnswer(res, 400, { error: "Invalid parameter: content must be a string" })
+    }
+    assert.deepEqual(await readableOf(1), stored)
+    assert.deepEqual(await contentRows(), seedContents)
+    // An empty text is a text: it is written, and no extract stays in it.
+    const emptied = await post("/api/readable", { id: 1, content: "" })
+    await assertAnswer(emptied, 200, { saved: true, relevanceStale: true, unmatchedTaggedContent: [1, 2] })
+    assert.equal((await readableOf(1)).readable, "")
 })
 
 test("POST /api/deleteMedia deletes the media of the expression", async () => {

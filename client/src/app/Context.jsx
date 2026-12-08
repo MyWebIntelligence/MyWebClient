@@ -441,7 +441,7 @@ export class ConfigContext extends Component {
      * @returns {Promise} Résolue avec le texte extrait.
      */
     getReadable = expressionId => {
-        return http.get(`/api/readable?id=${expressionId}&includeLinks=true&includeMedia=true`).then(res => {
+        return http.get(`/api/readable?id=${expressionId}`).then(res => {
             this.setState(state => {
                 const expression = state.currentExpression
                 // Rien à changer si l'utilisateur a fermé ou quitté cette expression entre-temps

@@ -17,7 +17,9 @@
 // Dans un arbre, l'erreur désigne aussi le nœud par son chemin d'index, comme l'interface
 // (tagTreeOps.js) : [0, 2] est le troisième enfant du premier tag, le chemin vide l'arbre lui-même.
 // Le module rend aussi la position qu'enregistre POST /api/tagContent pour un contenu tagué
-// (resolvePosition).
+// (resolvePosition), et ce qu'écrit POST /api/readable : readable_at sous la forme du moteur
+// (engineTimestamp) et les positions des contenus tagués de l'expression recalées sur son nouveau
+// texte lisible (realignTaggedContent).
 
 // Couleur d'un tag : celle qu'écrivent le moteur ('#FF0022') et le sélecteur de l'interface
 // ('#007bff'). Sans drapeau m, $ ne s'arrête pas avant un saut de ligne final.
@@ -169,4 +171,65 @@ export const resolvePosition = (readable, text, start, end) => {
     }
     const from = codePoints(readable.slice(0, found))
     return { start: from, end: from + codePoints(text) }
+}
+
+// Un nombre écrit sur width chiffres, zéros en tête
+const digits = (value, width = 2) => String(value).padStart(width, '0')
+
+/**
+ * Horodatage d'un texte lisible (expression.readable_at) sous la forme qu'écrit le moteur : peewee
+ * y enregistre datetime.datetime.now(), l'heure locale sans fuseau, « AAAA-MM-JJ HH:MM:SS.ffffff »
+ * (relevé T2 : « 2026-06-11 19:59:23.099841 »). Une date JavaScript ne porte que des
+ * millisecondes : trois zéros les complètent.
+ * @param {Date} date - L'instant à écrire, lu dans le fuseau local du serveur.
+ * @returns {string} L'horodatage, par exemple « 2026-01-05 07:03:09.042000 ».
+ */
+export const engineTimestamp = (date) => {
+    const day = [digits(date.getFullYear(), 4), digits(date.getMonth() + 1), digits(date.getDate())]
+    const time = [digits(date.getHours()), digits(date.getMinutes()), digits(date.getSeconds())]
+    return `${day.join('-')} ${time.join(':')}.${digits(date.getMilliseconds(), 3)}000`
+}
+
+/**
+ * Recale les contenus tagués d'une expression sur son nouveau texte lisible, quand POST
+ * /api/readable l'enregistre (E2) : chaque extrait prend la position que rend resolvePosition, ses
+ * bornes enregistrées si elles redonnent encore son texte, sinon l'occurrence unique de son texte,
+ * sinon le marqueur -1 et -1. Les bornes enregistrées sont en points de code ; resolvePosition lit
+ * des indices UTF-16 : elles sont converties dans le nouveau texte. Des bornes négatives, non
+ * entières, inversées ou au-delà du texte ne se convertissent pas : l'extrait se cherche alors par
+ * son texte.
+ * @param {string} readable - Le nouveau texte lisible de l'expression.
+ * @param {Array<{id: number, text: *, from_char: *, to_char: *}>} rows - Les contenus tagués de
+ * l'expression, dans l'ordre des identifiants.
+ * @returns {{updates: Array<{id: number, start: number, end: number}>, unmatched: Array<number>}}
+ * Les bornes nouvelles, en points de code, des seuls extraits dont la position change ; les
+ * identifiants des extraits dont la position est inconnue (-1 et -1), ceux qui l'étaient déjà
+ * compris. Les deux listes dans l'ordre de rows.
+ */
+export const realignTaggedContent = (readable, rows) => {
+    // L'indice UTF-16 de chaque point de code du texte, puis la longueur du texte : la borne de
+    // fin d'un extrait placé au bout du texte
+    const units = []
+    let unit = 0
+    for (const character of typeof readable === 'string' ? readable : '') {
+        units.push(unit)
+        unit += character.length
+    }
+    units.push(unit)
+    const updates = []
+    const unmatched = []
+    for (const { id, text, from_char: from, to_char: to } of rows) {
+        const convertible = Number.isInteger(from) && Number.isInteger(to) && from >= 0 && from <= to
+            && to < units.length
+        const position = convertible
+            ? resolvePosition(readable, text, units[from], units[to])
+            : resolvePosition(readable, text, -1, -1)
+        if (position.start !== from || position.end !== to) {
+            updates.push({ id, ...position })
+        }
+        if (position.start === -1) {
+            unmatched.push(id)
+        }
+    }
+    return { updates, unmatched }
 }

@@ -16,7 +16,7 @@
 // deleteExpression, setTags, deleteTag et updateTag n'en laissent aucune : chacune répond après le
 // COMMIT ou le ROLLBACK de sa transaction, tenue sur une connexion qui lui est propre et fermée
 // avant la réponse. Un second signal l'arrête sur-le-champ.
-// Réserve : les écritures faites sur la connexion partagée d'une base (req.db : saveReadable,
+// Réserve : les écritures faites sur la connexion partagée d'une base (req.db :
 // deleteTaggedContent, deleteMedia) attendent le verrou de la
 // base en tenant cette connexion quand un autre le tient : un autre programme, ou une transaction
 // du serveur lui-même (setTags par exemple). Qu'une lecture ou une autre de ces écritures demande
@@ -30,9 +30,9 @@
 // figent aussi la boucle, 0,3 s environ. Un signal reçu pendant un gel n'est traité qu'au dégel,
 // les 8 s ne courent qu'à partir de là, et un second signal reçu pendant le même gel est perdu.
 // Les transactions de withTransaction (deleteExpression, setTags, deleteTag, updateTag,
-// setTaggedContent, updateTagContent) attendent le verrou sur leur propre connexion et ne figent
-// pas la boucle par elles-mêmes : aucun gel mesuré, seules, à plusieurs ou avec des lectures
-// (55 ms au plus entre deux tours d'une minuterie de 10 ms).
+// setTaggedContent, updateTagContent, saveReadable) attendent le verrou sur leur propre
+// connexion et ne figent pas la boucle par elles-mêmes : aucun gel mesuré, seules, à plusieurs
+// ou avec des lectures (55 ms au plus entre deux tours d'une minuterie de 10 ms).
 
 import 'dotenv/config' // En premier : .env est lu avant l'évaluation des modules qui lisent process.env
 import fs from 'fs'

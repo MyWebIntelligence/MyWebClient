@@ -1081,7 +1081,8 @@ test("GET /api/db/download serves a write the server has just committed to a dat
         json: { id: 1, content: marker },
         headers: { ...bearer(), "X-MWI-Database": path.basename(file) }
     })
-    assert.equal(await saved.json(), true)
+    // The marker holds neither excerpt of expression 1.
+    assert.deepEqual(await saved.json(), { saved: true, relevanceStale: true, unmatchedTaggedContent: [1, 2] })
     // The write is committed and waits in the -wal file: the main file does not hold it yet.
     const source = fs.readFileSync(file)
     assert.equal(source.includes(marker), false)

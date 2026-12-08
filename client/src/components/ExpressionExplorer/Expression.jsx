@@ -9,7 +9,7 @@ import React, {useCallback, useContext, useEffect, useRef, useState} from "react
 import {Context} from '../../app/Context'
 import {hasModifier} from '../../app/Util'
 import {sanitizeHtml} from '../../app/sanitize'
-import {Badge, Button, ButtonGroup, ButtonToolbar, Carousel, Col, Form, Row} from "react-bootstrap"
+import {Alert, Badge, Button, ButtonGroup, ButtonToolbar, Carousel, Col, Form, Row} from "react-bootstrap"
 import TaggedContent from "../TagExplorer/TaggedContent"
 import * as marked from 'marked'
 import './MarkdownEditor.css' // Import the new CSS
@@ -38,6 +38,15 @@ function Expression(props) {
     const [selectionStart, setSelectionStart] = useState()
     const [selectionEnd, setSelectionEnd] = useState()
     const [editMode, setEditMode] = useState(false)
+    // La réponse du serveur au dernier enregistrement du texte de l'expression ouverte : pertinence
+    // à recalculer, extraits que le serveur ne situe plus dans le texte
+    const [saveNotice, setSaveNotice] = useState(null)
+
+    // L'avis d'un enregistrement ne vaut que pour l'expression enregistrée : il s'efface quand une
+    // autre s'ouvre, et reste quand la même est rechargée
+    useEffect(() => {
+        setSaveNotice(null)
+    }, [context.currentExpression.id])
 
     // Le texte d'une expression chargée par le serveur : celui d'une autre expression ouverte
     // remplace la modification en cours, que l'utilisateur a choisi de ne pas enregistrer ; la même
@@ -60,15 +69,17 @@ function Expression(props) {
     /**
      * Enregistre le texte lisible que la vue tient, mode lecture compris. La modification n'est
      * tenue pour enregistrée qu'à la réponse du serveur, et pour le texte envoyé seulement ; un
-     * échec est journalisé et la laisse à enregistrer.
+     * échec est journalisé et la laisse à enregistrer. La réponse est gardée pour l'avis affiché
+     * sous la barre d'outils.
      */
     const saveReadable = useCallback(() => { // Enveloppé dans useCallback
         const expressionId = context.currentExpression.id
         const sent = content
-        context.saveReadable(expressionId, sent).then(_ => {
+        context.saveReadable(expressionId, sent).then(answer => {
             // Rien à changer si l'utilisateur a quitté cette expression entre-temps
             if (context.shownExpressionId() === expressionId) {
                 setSavedContent(sent)
+                setSaveNotice(answer)
             }
         }, error => console.error(`Failed to save the readable text of expression #${expressionId}`, error))
     }, [context, content])
@@ -413,6 +424,17 @@ function Expression(props) {
                         </ButtonGroup>
                     </ButtonToolbar>
                 </div>
+                {/* Avis du dernier enregistrement, quand la réponse du serveur le porte : la
+                    pertinence attend land consolidate (moteur), et le nombre d'extraits que le
+                    serveur ne situe plus dans le texte, zéro compris */}
+                {saveNotice && (saveNotice.relevanceStale || Array.isArray(saveNotice.unmatchedTaggedContent)) &&
+                    <Alert variant="warning">
+                        {saveNotice.relevanceStale &&
+                            <p className="mb-0">Relevance is out of date until <code>land consolidate</code> runs.</p>}
+                        {Array.isArray(saveNotice.unmatchedTaggedContent) &&
+                            <p className="mb-0">{saveNotice.unmatchedTaggedContent.length} tagged content(s) no longer located in the text.</p>}
+                    </Alert>
+                }
                 {/* Bloc de tagging flottant */}
                 {textSelection && taggingPosition &&
                     <div

@@ -104,8 +104,10 @@ test("a statement that throws answers a request id and not its message", async (
         return run.call(this, sql, ...rest)
     })
     await assertHidden(await app.request("/api/lands", { headers }), "Internal server error during database operation", ["private", "synthetic"])
+    // The save runs in a transaction: the statement that throws rejects it, under the label of the
+    // route.
     const save = await app.request("/api/readable", { method: "POST", json: { id: 3, content: "Rewritten text." }, headers })
-    await assertHidden(save, "Server exception during saveReadable", ["private", "synthetic"])
+    await assertHidden(save, "Database error in saveReadable", ["private", "synthetic"])
 })
 
 test("a read whose statement fails answers a request id and not its message", async (t) => {

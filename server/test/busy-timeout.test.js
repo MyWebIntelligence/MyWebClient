@@ -441,6 +441,60 @@ test("POST /api/tagContent and POST /api/updateTagContent answer while a POST /a
     ])
 })
 
+// The same, for the readable text of an expression: it writes the text, then reads the tagged
+// contents of the expression and writes the bounds that change. On the shared handle, the write
+// would wait there for the write lock of the transaction of the tree, and the reads of the same
+// database behind it; in a transaction of its own, it waits for its turn in the queue of the file.
+test("POST /api/readable answers while a POST /api/tags transaction and reads of the same database are in flight", { timeout: 10000 }, async (t) => {
+    const { file, headers } = await openedWith("1000")
+    const handle = await openDatabase(path.basename(file))
+    const real = fs.realpathSync(file)
+    let hold
+    const held = new Promise((resolve) => { hold = resolve })
+    let resume
+    const resumed = new Promise((resolve) => { resume = resolve })
+    const run = sqlite.Database.prototype.run
+    t.mock.method(sqlite.Database.prototype, "run", function (sql, ...rest) {
+        if (hold && this !== handle && this.filename === real && /^(INSERT|UPDATE)\b/.test(sql)) {
+            hold()
+            hold = null
+            resumed.then(() => run.call(this, sql, ...rest))
+            return this
+        }
+        return run.call(this, sql, ...rest)
+    })
+    const request = (route, options) => app.request(route, { headers, signal: AbortSignal.timeout(8000), ...options })
+
+    const tags = request("/api/tags", { method: "POST", json: { landId: 1, tags: changedTree } })
+    await held
+    // "first excerpt" stays at [4, 17); "second excerpt" is gone.
+    const content = "The first excerpt stays, the second one is gone."
+    const saved = request("/api/readable", { method: "POST", json: { id: 1, content } })
+    // The write has the time to reach the shared handle, if it goes there.
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    const started = Date.now()
+    const reads = await Promise.all([0, 1].map(() => request("/api/tags?landId=1")))
+    const waited = Date.now() - started
+    resume()
+
+    const save = await saved
+    assert.deepEqual(
+        { saved: { status: save.status, body: await save.json() }, reads: reads.map(res => res.status), readsWaited: waited < 500 },
+        { saved: { status: 200, body: { saved: true, relevanceStale: true, unmatchedTaggedContent: [2] } }, reads: [200, 200], readsWaited: true },
+        `reads answered in ${waited} ms`
+    )
+    const tree = await tags
+    assert.deepEqual({ status: tree.status, body: await tree.json() }, { status: 200, body: true })
+    const [expression] = await rowsOf(file, "SELECT readable, readable_at FROM expression WHERE id = 1")
+    assert.equal(expression.readable, content)
+    assert.match(expression.readable_at, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}$/)
+    assert.deepEqual(await rowsOf(file, "SELECT id, from_char, to_char FROM taggedcontent ORDER BY id"), [
+        { id: 1, from_char: 4, to_char: 17 },
+        { id: 2, from_char: -1, to_char: -1 },
+        { id: 3, from_char: 20, to_char: 33 }
+    ])
+})
+
 // The handle on which POST /api/tags answered 503, its transaction refused by an exclusive lock, is
 // retired once its file is replaced by a rename and designated again. closeAll() resolves once
 // every close it waits for has ended, that of the retired handle included: the test waits for the

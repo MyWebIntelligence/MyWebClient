@@ -498,7 +498,7 @@ test('getReadable replaces readable of current expression', async () => {
     context().getReadable(7)
     await flushPromises()
 
-    expect(gets()).toEqual(['/api/readable?id=7&includeLinks=true&includeMedia=true'])
+    expect(gets()).toEqual(['/api/readable?id=7'])
     // The expression object is changed in place, under a new timestamp
     expect(context().currentExpression).toBe(opened)
     expect(opened.readable).toBe('extracted text')
