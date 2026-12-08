@@ -1,8 +1,8 @@
 // File: server/test/routing.test.js
-// Characterization of the routing: the token guard on 18 of the 19 routes of the data router (that
-// of POST /api/deleteTag is tested in tags-write.test.js), a request that names no database,
-// /api/connect, and what the server answers outside the routes: a 404 in JSON under the API prefix
-// and, outside production, no page of the interface. Each test freezes what the server answers
+// Characterization of the routing: the token guard on 17 of the 18 routes of the data router (that
+// of POST /api/deleteTag is tested in tags-write.test.js), the withdrawn POST /api/deleteMedia, a
+// request that names no database, /api/connect, and what the server answers outside the routes: a
+// 404 in JSON under the API prefix and, outside production, no page of the interface. Each test freezes what the server answers
 // today, defects included, and a test that freezes a defect names its finding.
 
 import test, { before, after } from "node:test"
@@ -34,9 +34,10 @@ const dataRoutes = [
     ["GET", "/api/taggedContent?expressionId=1"],
     ["POST", "/api/deleteTaggedContent", { id: 1 }],
     ["POST", "/api/tagContent", { tagId: 2, expressionId: 1, text: "first excerpt", start: 4, end: 17 }],
-    ["POST", "/api/updateTagContent", { contentId: 1, tagId: 3, text: "first excerpt" }],
-    ["POST", "/api/deleteMedia", { url: "https://site-b.example.invalid/img/one.png", expressionId: 1 }]
+    ["POST", "/api/updateTagContent", { contentId: 1, tagId: 3, text: "first excerpt" }]
 ]
+// The body the withdrawn POST /api/deleteMedia took: a media of expression 1
+const mediaOfExpression = { url: "https://site-b.example.invalid/img/one.png", expressionId: 1 }
 
 let app
 
@@ -115,6 +116,29 @@ for (const [method, route, json] of dataRoutes) {
         assert.deepEqual(await answer(missing), { status: 404, body: { error: "Base introuvable" } })
     })
 }
+
+// The deletion of a media is withdrawn (CLI-037): its former path keeps the guard of the data
+// router, then gets the 404 of an unknown route, for every role and before any database is read.
+test("POST /api/deleteMedia answers 401 without a token", async () => {
+    const response = await app.request("/api/deleteMedia", { method: "POST", json: mediaOfExpression })
+    assert.deepEqual(await answer(response), { status: 401, body: { error: "Non authentifié" } })
+})
+
+test("POST /api/deleteMedia answers 404, not 403, for a user token", async () => {
+    const db = path.basename(await createEngineDb(app.dataRoot))
+    const headers = { ...(await authed(app, "user")), "X-MWI-Database": db }
+    const response = await app.request("/api/deleteMedia", { method: "POST", json: mediaOfExpression, headers })
+    assert.deepEqual(await answer(response), { status: 404, body: unknownRoute })
+})
+
+test("POST /api/deleteMedia answers 404 without X-MWI-Database and for a missing database", async () => {
+    const { Authorization } = await authed(app)
+    const unnamed = await app.request("/api/deleteMedia", { method: "POST", json: mediaOfExpression, headers: { Authorization } })
+    assert.deepEqual(await answer(unnamed), { status: 404, body: unknownRoute })
+
+    const missing = await app.request("/api/deleteMedia", { method: "POST", json: mediaOfExpression, headers: { Authorization, "X-MWI-Database": "absent.db" } })
+    assert.deepEqual(await answer(missing), { status: 404, body: unknownRoute })
+})
 
 test("POST /api/connect answers 401 without a token", async () => {
     const response = await app.request("/api/connect", { method: "POST", json: { db: "engine.db" } })

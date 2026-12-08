@@ -33,6 +33,8 @@ const press = keyCode => fireEvent.keyDown(document, {keyCode: keyCode})
 // A button by its whole text: the underlined shortcut letter splits it in two elements
 const button = (container, text) => [...container.querySelectorAll('button')].find(b => b.textContent === text)
 const textarea = container => container.querySelector('textarea')
+// Every slide of the media carousel and every element it holds
+const slideElements = container => container.querySelectorAll('.carousel-item, .carousel-item *')
 const readView = container => container.querySelector('.markdown-editor-content')
 // The Save button of the tagging popup, next to its tag list
 const popupSave = container => container.querySelector('.input-group-append button')
@@ -291,71 +293,69 @@ test('delete expression reloads after delete settles', async () => {
     expect(reloads()).toEqual({land: [[1]], list: [[1]]})
 })
 
-test('delete media reloads after delete settles', async () => {
-    let answer
-    const {container, context} = render({
-        deleteMedia: vi.fn(() => new Promise(resolve => { answer = resolve })),
-    })
+test('media carousel offers no delete control', () => {
+    const {container} = render()
+    // Each slide of the carousel: its image, and what it holds
+    const slides = () => [...container.querySelectorAll('.carousel-item')].map(slide => ({
+        src: slide.querySelector('img').getAttribute('src'),
+        holds: [...slide.children].map(child => child.tagName),
+    }))
+    const imagesOnly = [
+        {src: 'https://example.org/a.png', holds: ['IMG']},
+        {src: 'https://example.org/b.png', holds: ['IMG']},
+    ]
 
-    // The trash icon of the first image
-    fireEvent.click(container.querySelector('.carousel .fa-trash'))
+    // The deletion of a media is withdrawn (CLI-037): the images only, in read mode as in edit mode
+    expect(slides()).toEqual(imagesOnly)
+    expect(container.querySelectorAll('.carousel .fa-trash')).toHaveLength(0)
+    fireEvent.click(button(container, 'Edit'))
+    expect(slides()).toEqual(imagesOnly)
+    expect(container.querySelectorAll('.carousel .fa-trash')).toHaveLength(0)
+})
 
-    expect(context().deleteMedia.mock.calls).toEqual([['https://example.org/a.png']])
-    await flushPromises()
-    expect(context().getExpression).not.toHaveBeenCalled()
+test('clicking in the media carousel sends nothing', async () => {
+    const {container, context} = render()
+    // How many times each function of the context has been called
+    const calls = () => Object.fromEntries(Object.keys(context())
+        .filter(key => vi.isMockFunction(context()[key]))
+        .map(key => [key, context()[key].mock.calls.length]))
+    const before = calls()
 
+    slideElements(container).forEach(element => fireEvent.click(element))
     await act(async () => {
-        answer(true)
         await flushPromises()
     })
 
-    expect(context().getExpression.mock.calls).toEqual([[7]])
+    // The deletion of a media is withdrawn (CLI-037): in read mode, a click in the carousel calls
+    // no function of the context, neither a write nor a reload
+    expect(calls()).toEqual(before)
 })
 
-test('media deletion answered after leaving the expression reloads nothing', async () => {
-    let answer
-    const {container, context, updateContext} = render({
-        deleteMedia: vi.fn(() => new Promise(resolve => { answer = resolve })),
-    })
-    fireEvent.click(container.querySelector('.carousel .fa-trash'))
-
-    // The user opens expression 8 before the server answers
-    updateContext({currentExpression: {...EXPRESSION, id: 8, title: 'Eight'}, currentExpressionTS: 2})
-    await act(async () => {
-        answer(true)
-        await flushPromises()
-    })
-
-    // Expression 7, left, is not opened again
-    expect(context().getExpression).not.toHaveBeenCalled()
-})
-
-test('failed deletions are logged then the views reload', async () => {
+test('failed expression deletion is logged then the views reload', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const {container, context} = render({
         countExpressionDeletion: counted(),
         deleteExpression: vi.fn(() => refuse(403)),
-        deleteMedia: vi.fn(() => refuse(500)),
     })
     fireEvent.click(button(container, 'Edit'))
 
     fireEvent.click(button(container, 'Delete'))
-    fireEvent.click(container.querySelector('.carousel .fa-trash'))
+    // The click on the images that deleted a media (CLI-037, withdrawn) adds nothing
+    slideElements(container).forEach(element => fireEvent.click(element))
     await act(async () => {
         await flushPromises()
     })
 
-    // Each failure is logged, nothing else; the land, the list and the expression load again. The
-    // deletion of the expression waits for its count, so its failure comes second
+    // The failure is logged, nothing else; the land and the list load again, not the expression
+    // whose deletion failed
     expect(console.error.mock.calls.map(([message, error]) => [message, error && error.response ? error.response.status : error])).toEqual([
-        ['Failed to delete media https://example.org/a.png', 500],
         ['Failed to delete expression #7', 403],
     ])
     expect({
         land: context().getLand.mock.calls,
         list: context().getExpressions.mock.calls,
         expression: context().getExpression.mock.calls,
-    }).toEqual({land: [[1]], list: [[1]], expression: [[7]]})
+    }).toEqual({land: [[1]], list: [[1]], expression: []})
 })
 
 test('r key requires edit mode', () => {
@@ -695,19 +695,18 @@ test('context refresh keeps unsaved edit', () => {
     expect(button(container, 'Save').disabled).toBe(false)
 })
 
-test('media deletion keeps unsaved edit', async () => {
-    const {container, context, updateContext} = render()
+test('media carousel keeps unsaved edit', async () => {
+    const {container, context} = render()
     fireEvent.click(button(container, 'Edit'))
     edit(container, 'edited text')
 
-    fireEvent.click(container.querySelector('.carousel .fa-trash'))
+    slideElements(container).forEach(element => fireEvent.click(element))
     await act(async () => {
         await flushPromises()
     })
-    // The expression, loaded again without its first image
-    expect(context().getExpression.mock.calls).toEqual([[7]])
-    updateContext({currentExpression: {...EXPRESSION, images: 'https://example.org/b.png'}, currentExpressionTS: 2})
 
+    // The expression is not loaded again, and the edit stays, still to be saved
+    expect(context().getExpression).not.toHaveBeenCalled()
     expect(textarea(container).value).toBe('edited text')
     expect(button(container, 'Save').disabled).toBe(false)
 })

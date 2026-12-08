@@ -105,7 +105,6 @@ const writes = [
     ["/api/updateTag", { id: 1, name: "Renamed", color: "#00ff00" }, "SELECT id, name, color FROM tag ORDER BY id"],
     ["/api/updateTagContent", { contentId: 1, tagId: 3, text: "first excerpt" }, "SELECT id, tag_id, text FROM taggedcontent ORDER BY id"],
     ["/api/deleteTaggedContent", { id: 1 }, "SELECT id FROM taggedcontent ORDER BY id"],
-    ["/api/deleteMedia", { url: "https://site-b.example.invalid/img/one.png", expressionId: 1 }, "SELECT id FROM media ORDER BY id"],
     ["/api/deleteExpression", { id: 1 }, "SELECT 'expression' AS name, id FROM expression UNION ALL SELECT 'media', id FROM media UNION ALL SELECT 'expressionlink', source_id || '>' || target_id FROM expressionlink UNION ALL SELECT 'taggedcontent', id FROM taggedcontent ORDER BY 1, 2"]
 ]
 
@@ -134,6 +133,26 @@ for (const [route, json, state] of writes) {
         assert.deepEqual(await rowsOf(file, state), before)
     })
 }
+
+// The deletion of a media is withdrawn (CLI-037): its former path answers the 404 of an unknown
+// route at once, under a wait long enough to tell, and no media goes.
+test("POST /api/deleteMedia answers 404 while another process holds the write lock, and changes nothing", async (t) => {
+    const { file, headers } = await openedWith("2000")
+    const state = "SELECT id FROM media ORDER BY id"
+    const before = await rowsOf(file, state)
+    const release = await holdLock(t, file)
+
+    const started = Date.now()
+    const res = await app.request("/api/deleteMedia", { method: "POST", json: { url: "https://site-b.example.invalid/img/one.png", expressionId: 1 }, headers })
+    const elapsed = Date.now() - started
+
+    const body = await res.json()
+    assert.equal(res.status, 404, JSON.stringify(body))
+    assert.deepEqual(body, { error: "Route d'API inconnue" })
+    assert.ok(elapsed < 1000, `${elapsed} ms`)
+    assert.equal(await release(), 0)
+    assert.deepEqual(await rowsOf(file, state), before)
+})
 
 // The tags of land 1 in the seed, as the interface sends them back, with tag 4 renamed and a new
 // tag: a tree that writes if it can.

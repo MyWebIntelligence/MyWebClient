@@ -374,27 +374,22 @@ test('deletion from the expression view answered after another land opened keeps
     expect(console.error).not.toHaveBeenCalled()
 })
 
-test('media deletion answered after the view closed leaves it closed', async () => {
-    let answer
-    const {container, context} = await openExpression({
-        '/api/deleteMedia': () => new Promise(resolve => { answer = resolve }),
-    })
-    await act(async () => {
-        fireEvent.click(container.querySelector('.carousel .fa-trash'))
-        // The user closes the view, by the Escape key, before the server answers
-        fireEvent.keyDown(document, {keyCode: 27})
-        await flushPromises()
-    })
-    http.get.mockClear()
+test('an open expression sends no media deletion', async () => {
+    const {container, context} = await openExpression({})
+    http.post.mockClear()
 
+    // A click on every slide of the media carousel and every element it holds: the deletion of a
+    // media is withdrawn (CLI-037)
     await act(async () => {
-        answer({data: true})
+        container.querySelectorAll('.carousel-item, .carousel-item *').forEach(element => fireEvent.click(element))
         await flushPromises()
     })
 
-    // The expression is not opened again, and the deletion, done, is not logged as a failure
+    // No request, no trash icon; nothing loads again, and the expression stays open
+    expect(http.post).not.toHaveBeenCalled()
+    expect(container.querySelectorAll('.carousel .fa-trash')).toHaveLength(0)
     expect(reads()).toEqual([])
-    expect(context().currentExpression).toBeNull()
+    expect(context().currentExpression.id).toBe(7)
     expect(console.error).not.toHaveBeenCalled()
 })
 

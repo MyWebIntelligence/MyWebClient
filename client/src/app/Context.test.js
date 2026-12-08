@@ -763,19 +763,16 @@ test('updateTagContent reloads with current tag filter', async () => {
     expect(gets()).toEqual(['/api/taggedContent?landId=1&tagId=4'])
 })
 
-test('deleteMedia posts expression and url', async () => {
+test('context exposes no media deletion', async () => {
     http.get.mockImplementation(route(engine()))
     const {context} = renderConfigContext()
     context().getExpression(7)
     await flushPromises()
-    http.get.mockClear()
-    acceptPosts('/api/deleteMedia')
 
-    context().deleteMedia('https://example.org/a.png')
-    await flushPromises()
-
-    expect(http.post.mock.calls).toEqual([['/api/deleteMedia', {expressionId: 7, url: 'https://example.org/a.png'}]])
-    expect(http.get).not.toHaveBeenCalled()
+    // The deletion of a media is withdrawn (CLI-037): no key of the context names a media, and
+    // nothing has asked the server for one
+    expect(Object.keys(context()).filter(key => /media/i.test(key))).toEqual([])
+    expect(http.post.mock.calls.filter(([url]) => url === '/api/deleteMedia')).toEqual([])
 })
 
 test('setCurrentRelevance keeps page one after land reply', async () => {
@@ -914,7 +911,6 @@ test('every http operation returns a promise', async () => {
         deleteTaggedContent: () => context().deleteTaggedContent(9),
         tagContent: () => context().tagContent(2, 7, 'some text', 4, 13),
         updateTagContent: () => context().updateTagContent(11, 2),
-        deleteMedia: () => context().deleteMedia('https://example.org/a.png'),
         setDb: () => context().setDb('mwi.db'),
     }
     const isPromise = calls => Object.fromEntries(Object.keys(calls).map(name => [name, calls[name]() instanceof Promise]))
@@ -923,7 +919,7 @@ test('every http operation returns a promise', async () => {
     expect(Object.keys(sending).sort()).toEqual([...REQUEST_FUNCTIONS].sort())
     expect(isPromise(sending)).toEqual(allTrue(sending))
     // One request each
-    expect(http.get.mock.calls.length + http.post.mock.calls.length).toBe(22)
+    expect(http.get.mock.calls.length + http.post.mock.calls.length).toBe(21)
 
     // Without a request to send, the promise is already resolved
     http.get.mockClear()

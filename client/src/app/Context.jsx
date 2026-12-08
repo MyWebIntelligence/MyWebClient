@@ -806,22 +806,6 @@ export class ConfigContext extends Component {
     shownLandId = _ => this.state.currentLand ? this.state.currentLand.id : null
     shownExpressionId = _ => this.state.currentExpression ? this.state.currentExpression.id : null
 
-    /**
-     * Supprime un média (image) associé à l'expression courante.
-     * @param {string} image - L'URL du média à supprimer.
-     */
-    deleteMedia = (image) => {
-        // Lu avant la requête : l'expression a pu être fermée quand la réponse arrive
-        const expressionId = this.state.currentExpression.id
-        return http.post('/api/deleteMedia', {
-            expressionId: expressionId,
-            url: image,
-        }).then(res => {
-            console.log(`Deleted expression #${expressionId} media ${image}`)
-            return res
-        })
-    }
-
     render() {
         const state = {
             ...this.state,
@@ -856,7 +840,6 @@ export class ConfigContext extends Component {
             shownLandId: this.shownLandId,
             shownExpressionId: this.shownExpressionId,
             setTagFilter: this.setTagFilter,
-            deleteMedia: this.deleteMedia,
         }
         return (
             <Context.Provider value={state}>

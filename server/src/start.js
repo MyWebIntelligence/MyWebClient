@@ -17,7 +17,7 @@
 // COMMIT ou le ROLLBACK de sa transaction, tenue sur une connexion qui lui est propre et fermée
 // avant la réponse. Un second signal l'arrête sur-le-champ.
 // Réserve : les écritures faites sur la connexion partagée d'une base (req.db :
-// deleteTaggedContent, deleteMedia) attendent le verrou de la
+// deleteTaggedContent) attendent le verrou de la
 // base en tenant cette connexion quand un autre le tient : un autre programme, ou une transaction
 // du serveur lui-même (setTags par exemple). Qu'une lecture ou une autre de ces écritures demande
 // la connexion pendant cette attente, ce qui dépend de leur ordre d'envoi et varie d'un essai à

@@ -294,26 +294,6 @@ function Expression(props) {
         context.getExpression(context.currentExpression.id)
     }
 
-    /**
-     * Gère la suppression d'un média (image) associé à l'expression.
-     * Appelle la fonction de suppression du contexte et, une fois la suppression aboutie, succès
-     * ou échec, recharge l'expression si elle est toujours ouverte, sans toucher au texte en cours
-     * de modification ; un échec est journalisé.
-     * @param {MouseEvent} event - L'événement clic.
-     * @param {string} image - L'URL de l'image à supprimer.
-     */
-    const deleteMedia = (event, image) => {
-        const expressionId = context.currentExpression.id
-        context.deleteMedia(image)
-            .catch(error => console.error(`Failed to delete media ${image}`, error))
-            .then(_ => {
-                // Rien à recharger si l'utilisateur a quitté cette expression entre-temps
-                if (context.shownExpressionId() === expressionId) {
-                    context.getExpression(expressionId)
-                }
-            })
-    }
-
     return <section className={"ExpressionExplorer-details" + (context.currentExpression ? " d-block" : "")} style={props.style}>
         <div style={{ display: 'flex', height: '100%', gap: '16px', boxSizing: 'border-box' }}>
             {/* Colonne centrale : 2/3 de la largeur de la section principale */}
@@ -391,10 +371,6 @@ function Expression(props) {
                     <Carousel keyboard={false} interval={null}>
                         {context.currentExpression.images.split(',').map((image, index) => <Carousel.Item key={index}>
                             <img src={image} alt=""/>
-                            <Carousel.Caption>
-                                <i className="fas fa-trash text-danger"
-                                    onClick={event => deleteMedia(event, image)}/>
-                            </Carousel.Caption>
                         </Carousel.Item>)}
                     </Carousel>
                 </div>}

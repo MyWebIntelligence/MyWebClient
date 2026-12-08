@@ -1244,34 +1244,6 @@ const DataQueries = {
             ({ status, body }) => res.status(status).json(body),
             err => sendDbError(res, err, "Database error in updateTagContent")
         );
-    }),
-
-    deleteMedia: (req, res) => dbCheck(res, () => {
-        const db = req.db
-        if (!req.body.url || !req.body.expressionId) {
-            console.error("Missing url or expressionId for deleteMedia:", req.body);
-            res.status(400).json({ error: "Missing required parameters: url and expressionId" });
-            return;
-        }
-        const expressionId = parseInt(req.body.expressionId);
-        if (isNaN(expressionId)) {
-            console.error("Invalid expressionId for deleteMedia:", req.body.expressionId);
-            res.status(400).json({ error: "Invalid parameter: expressionId must be a number" });
-            return;
-        }
-
-        db.run('DELETE FROM media WHERE url = ? AND expression_id = ?', [req.body.url, expressionId], function(err) {
-            if (err) {
-                console.error("Error in deleteMedia query:", err.message);
-                sendDbError(res, err, "Database error in deleteMedia");
-            } else if (this.changes === 0) {
-                console.warn(`No media found with url ${req.body.url} for expression ${expressionId} to delete.`);
-                res.status(404).json({ error: `Media not found for deletion.` });
-            }
-            else {
-                res.json(true);
-            }
-        })
     })
 }
 

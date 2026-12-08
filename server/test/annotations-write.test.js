@@ -1,6 +1,6 @@
 // File: server/test/annotations-write.test.js
-// Characterization of the six other write routes: tagged contents (create, update, delete), the
-// readable text of an expression, media and expressions.
+// Characterization of the five other write routes: tagged contents (create, update, delete), the
+// readable text of an expression and expressions; the former route of a media deletion is gone.
 // The tests freeze what the server does today, defects included. Each test runs on a fresh copy
 // of the seeded database and reads the state the server left through a second connection.
 
@@ -278,18 +278,20 @@ test("POST /api/readable answers 400 for a content that is not a text and keeps 
     assert.equal((await readableOf(1)).readable, "")
 })
 
-test("POST /api/deleteMedia deletes the media of the expression", async () => {
+// The deletion of a media is withdrawn (CLI-037): past the token guard, its former path is an
+// unknown route under the API prefix, whatever the database the request names.
+test("POST /api/deleteMedia answers 404 with a token", async () => {
     const res = await post("/api/deleteMedia", { url: "https://site-b.example.invalid/img/one.png", expressionId: 1 })
 
-    await assertAnswer(res, 200, true)
-    assert.deepEqual(await ids("media"), [2, 3])
+    await assertAnswer(res, 404, { error: "Route d'API inconnue" })
 })
 
-test("POST /api/deleteMedia answers 404 when the URL differs", async () => {
-    const res = await post("/api/deleteMedia", { url: "https://site-b.example.invalid/img/absent.png", expressionId: 1 })
+test("POST /api/deleteMedia leaves the media row in place", async () => {
+    // A media of the expression, which the former route deleted
+    const res = await post("/api/deleteMedia", { url: "https://site-b.example.invalid/img/one.png", expressionId: 1 })
 
-    await assertAnswer(res, 404, { error: "Media not found for deletion." })
     assert.deepEqual(await ids("media"), [1, 2, 3])
+    assert.equal(res.status, 404)
 })
 
 test("POST /api/deleteExpression answers 403 for a user token and deletes nothing", async () => {

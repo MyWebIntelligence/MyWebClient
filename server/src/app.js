@@ -62,7 +62,7 @@ if (production) app.use(express.static(clientPath));
 const dataRouter = express.Router();
 
 // Garde d'authentification de tout le routeur, monté sous /api après les routes
-// d'authentification : les 19 routes de données, /api/connect, les routes de transfert (qui ont
+// d'authentification : les 18 routes de données, /api/connect, les routes de transfert (qui ont
 // aussi leur garde) et tout chemin inconnu sous /api exigent un jeton. Le statique et les pages
 // hors /api restent publics.
 // Chaque route de données passe ensuite par selectDatabase, posé route par route : la base
@@ -178,12 +178,6 @@ dataRouter.post('/tagContent', selectDatabase, (req, res) => {
 dataRouter.post('/updateTagContent', selectDatabase, (req, res) => {
     console.log(`Editing tagged content`)
     DataQueries.updateTagContent(req, res)
-})
-
-// Route pour supprimer un média associé à une expression
-dataRouter.post('/deleteMedia', selectDatabase, (req, res) => {
-    console.log(`Deleting media ${req.url}`)
-    DataQueries.deleteMedia(req, res)
 })
 
 
