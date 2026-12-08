@@ -2,11 +2,12 @@
 // Unit tests of the pure rules of the tags of a land, server/src/annotationRules.js: the rules a
 // tree received by POST /api/tags and the fields received by POST /api/updateTag follow before
 // anything is written. Each error names the rule it breaks and, in a tree, the index path of the
-// node: [0, 2] is the third child of the first tag, the empty path is the tree itself.
+// node: [0, 2] is the third child of the first tag, the empty path is the tree itself. Then the
+// position that POST /api/tagContent stores for a tagged content (resolvePosition).
 
 import test from "node:test"
 import assert from "node:assert/strict"
-import { validateTagFields, validateTagTree } from "../src/annotationRules.js"
+import { resolvePosition, validateTagFields, validateTagTree } from "../src/annotationRules.js"
 
 test("accepts a three level tree", () => {
     // Tags read from GET /api/tags carry more fields than the rules read; a new tag has no id; a
@@ -182,4 +183,68 @@ test("rejects children that are not a list", () => {
     assert.deepEqual(validateTagTree(chainOf(1000, { name: "Level", color: "#123456", children: [] })), [])
     const tooDeep = { name: "Level", color: "#123456", get children() { throw new Error("read past the depth limit") } }
     assert.deepEqual(validateTagTree(chainOf(1001, tooDeep)), [{ path: Array(1001).fill(0), rule: "depth" }])
+})
+
+// The readable text of expression 1 in the seed: "excerpt" twice, at [10, 17) and [42, 49).
+const readable = "The first excerpt comes before the second excerpt in this page."
+const unknown = { start: -1, end: -1 }
+
+test("keeps a client position that matches the stored text", () => {
+    // A repeated text: the occurrence the client chose stands, the first or the second.
+    assert.deepEqual(resolvePosition(readable, "excerpt", 10, 17), { start: 10, end: 17 })
+    assert.deepEqual(resolvePosition(readable, "excerpt", 42, 49), { start: 42, end: 49 })
+    assert.deepEqual(resolvePosition(readable, "e", 2, 3), { start: 2, end: 3 })
+    // Bounds at the end of the text, and the whole text.
+    assert.deepEqual(resolvePosition("abab", "ab", 2, 4), { start: 2, end: 4 })
+    assert.deepEqual(resolvePosition(readable, readable, 0, 63), { start: 0, end: 63 })
+})
+
+test("falls back to the only occurrence", () => {
+    // Bounds of no use: none (0 and 0), beside the text, out of the readable text, inverted,
+    // negative, not integers.
+    const useless = [[0, 0], [5, 18], [4, 16], [100, 113], [17, 4], [-4, 17], [4.5, 17.5], ["4", "17"], [undefined, undefined], [null, null]]
+    for (const [start, end] of useless) {
+        assert.deepEqual(resolvePosition(readable, "first excerpt", start, end), { start: 4, end: 17 }, JSON.stringify([start, end]))
+    }
+    assert.deepEqual(resolvePosition(readable, "page.", 0, 0), { start: 58, end: 63 })
+})
+
+test("marks an absent or repeated text as unknown", () => {
+    // A repeated text, without bounds that give it back.
+    assert.deepEqual(resolvePosition(readable, "excerpt", 0, 0), unknown)
+    assert.deepEqual(resolvePosition(readable, "excerpt", 11, 18), unknown)
+    // Overlapping occurrences count: "aa" is at 0 and at 1.
+    assert.deepEqual(resolvePosition("aaa", "aa", 0, 0), unknown)
+    // Bounds that are not integers within the readable text, though their slice gives the text
+    // back: a fraction, digits in a string, a negative start counted from the end, an end beyond
+    // the text.
+    assert.deepEqual(resolvePosition(readable, "excerpt", 42.5, 49), unknown)
+    assert.deepEqual(resolvePosition(readable, "excerpt", "42", "49"), unknown)
+    assert.deepEqual(resolvePosition("abab", "ab", -2, 4), unknown)
+    assert.deepEqual(resolvePosition("abab", "ab", 2, 9), unknown)
+    // An absent text, letter case included.
+    assert.deepEqual(resolvePosition(readable, "third excerpt", 0, 0), unknown)
+    assert.deepEqual(resolvePosition(readable, "First excerpt", 4, 17), unknown)
+    // An empty text, which every bounds of length 0 would give back.
+    assert.deepEqual(resolvePosition(readable, "", 0, 0), unknown)
+    assert.deepEqual(resolvePosition(readable, "", 4, 4), unknown)
+    // No readable text, or one that is not a string.
+    for (const absent of [null, undefined, "", 42, ["first excerpt"]]) {
+        assert.deepEqual(resolvePosition(absent, "first excerpt", 4, 17), unknown, JSON.stringify(absent))
+    }
+})
+
+test("counts positions in code points", () => {
+    // An emoji outside the basic plane is one code point and two UTF-16 units: the positions that
+    // follow it are one less than the indices of the client.
+    const smiling = "\u{1F642} A smile, then the excerpt, and the excerpt again."
+    assert.deepEqual(resolvePosition(smiling, "excerpt", 21, 28), { start: 20, end: 27 })
+    assert.deepEqual(resolvePosition(smiling, "excerpt", 38, 45), { start: 37, end: 44 })
+    assert.deepEqual(resolvePosition(smiling, "smile", 0, 0), { start: 4, end: 9 })
+    // A text that holds emojis counts each one once.
+    const smiles = "\u{1F642}\u{1F642} Two smiles before one word: \u{1F642}unique."
+    assert.deepEqual(resolvePosition(smiles, "\u{1F642}unique", 33, 41), { start: 31, end: 38 })
+    assert.deepEqual(resolvePosition(smiles, "\u{1F642}\u{1F642}", 0, 0), { start: 0, end: 2 })
+    // Characters of the basic plane, accented or not, are one unit and one code point.
+    assert.deepEqual(resolvePosition("Été à Lüe, puis l'été.", "Lüe", 0, 0), { start: 6, end: 9 })
 })

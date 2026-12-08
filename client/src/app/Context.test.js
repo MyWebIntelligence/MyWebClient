@@ -749,14 +749,15 @@ test('updateTagContent reloads with current tag filter', async () => {
     http.get.mockClear()
     acceptPosts('/api/updateTagContent')
 
-    context().updateTagContent(11, 2, 'new text')
+    context().updateTagContent(11, 2)
     await flushPromises()
 
-    expect(http.post.mock.calls).toEqual([['/api/updateTagContent', {contentId: 11, tagId: 2, text: 'new text'}]])
+    // The tag only: strict, so that a text key, even undefined, fails
+    expect(http.post.mock.calls).toStrictEqual([['/api/updateTagContent', {contentId: 11, tagId: 2}]])
     expect(gets()).toEqual(['/api/taggedContent?expressionId=7&tagId=4'])
 
     http.get.mockClear()
-    context().updateTagContent(11, 2, 'new text', true)
+    context().updateTagContent(11, 2, true)
     await flushPromises()
 
     expect(gets()).toEqual(['/api/taggedContent?landId=1&tagId=4'])
@@ -912,7 +913,7 @@ test('every http operation returns a promise', async () => {
         readTaggedContent: () => context().readTaggedContent({landId: 1}),
         deleteTaggedContent: () => context().deleteTaggedContent(9),
         tagContent: () => context().tagContent(2, 7, 'some text', 4, 13),
-        updateTagContent: () => context().updateTagContent(11, 2, 'new text'),
+        updateTagContent: () => context().updateTagContent(11, 2),
         deleteMedia: () => context().deleteMedia('https://example.org/a.png'),
         setDb: () => context().setDb('mwi.db'),
     }
@@ -983,7 +984,7 @@ test('the returned promise settles after the reloads it chains', async () => {
         deleteTaggedContent: [() => context().deleteTaggedContent(9), '/api/taggedContent'],
         tagContent: [() => context().tagContent(2, 7, 'some text', 4, 13), '/api/taggedContent'],
         'tagContent, expression': [() => context().tagContent(2, 7, 'some text', 4, 13), '/api/expression'],
-        updateTagContent: [() => context().updateTagContent(11, 2, 'new text'), '/api/taggedContent'],
+        updateTagContent: [() => context().updateTagContent(11, 2), '/api/taggedContent'],
         setDb: [() => context().setDb('mwi.db'), '/api/tags'],
     }
     const seen = {}

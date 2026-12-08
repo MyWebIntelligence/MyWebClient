@@ -379,6 +379,68 @@ test("POST /api/updateTag answers 200 while a POST /api/tags transaction and rea
     ])
 })
 
+// The same, for the two writes of a tagged content: each reads before it writes, the tag and the
+// expression, or the tagged content and the new tag. On the shared handle, they would wait there
+// for the write lock of the transaction of the tree, and the reads of the same database behind
+// them; in a transaction of their own, they wait for their turn in the queue of the file.
+test("POST /api/tagContent and POST /api/updateTagContent answer while a POST /api/tags transaction and reads of the same database are in flight", { timeout: 10000 }, async (t) => {
+    const { file, headers } = await openedWith("1000")
+    const handle = await openDatabase(path.basename(file))
+    const real = fs.realpathSync(file)
+    let hold
+    const held = new Promise((resolve) => { hold = resolve })
+    let resume
+    const resumed = new Promise((resolve) => { resume = resolve })
+    const run = sqlite.Database.prototype.run
+    t.mock.method(sqlite.Database.prototype, "run", function (sql, ...rest) {
+        if (hold && this !== handle && this.filename === real && /^(INSERT|UPDATE)\b/.test(sql)) {
+            hold()
+            hold = null
+            resumed.then(() => run.call(this, sql, ...rest))
+            return this
+        }
+        return run.call(this, sql, ...rest)
+    })
+    const request = (route, options) => app.request(route, { headers, signal: AbortSignal.timeout(8000), ...options })
+
+    const tags = request("/api/tags", { method: "POST", json: { landId: 1, tags: changedTree } })
+    await held
+    const created = request("/api/tagContent", { method: "POST", json: excerpt })
+    // The text goes with the tag, as the interface sends it today; it is not read.
+    const updated = request("/api/updateTagContent", { method: "POST", json: { contentId: 1, tagId: 3, text: "first excerpt" } })
+    // The two writes have the time to reach the shared handle, if they go there.
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    const started = Date.now()
+    const reads = await Promise.all([0, 1].map(() => request("/api/tags?landId=1")))
+    const waited = Date.now() - started
+    resume()
+
+    const [create, update] = await Promise.all([created, updated])
+    assert.deepEqual(
+        {
+            created: { status: create.status, body: await create.json() },
+            updated: { status: update.status, body: await update.json() },
+            reads: reads.map(res => res.status),
+            readsWaited: waited < 500
+        },
+        {
+            created: { status: 201, body: { id: 4, message: "Tagged content created successfully" } },
+            updated: { status: 200, body: true },
+            reads: [200, 200],
+            readsWaited: true
+        },
+        `reads answered in ${waited} ms`
+    )
+    const saved = await tags
+    assert.deepEqual({ status: saved.status, body: await saved.json() }, { status: 200, body: true })
+    assert.deepEqual(await rowsOf(file, "SELECT id, tag_id, expression_id, text, from_char, to_char FROM taggedcontent ORDER BY id"), [
+        { id: 1, tag_id: 3, expression_id: 1, text: "first excerpt", from_char: 4, to_char: 17 },
+        { id: 2, tag_id: 3, expression_id: 1, text: "second excerpt", from_char: 35, to_char: 49 },
+        { id: 3, tag_id: 2, expression_id: 2, text: "third excerpt", from_char: 20, to_char: 33 },
+        { id: 4, tag_id: 4, expression_id: 2, text: "Another page", from_char: 0, to_char: 12 }
+    ])
+})
+
 // The handle on which POST /api/tags answered 503, its transaction refused by an exclusive lock, is
 // retired once its file is replaced by a rename and designated again. closeAll() resolves once
 // every close it waits for has ended, that of the retired handle included: the test waits for the

@@ -9,7 +9,7 @@
 import crypto from "crypto" // Pour l'identifiant d'une réponse d'erreur
 import Mercury from "@postlight/mercury-parser" // Utilisé pour extraire le contenu "lisible" d'URLs
 import { connectDatabase, withTransaction } from "./databases.js"
-import { validateTagFields, validateTagTree } from "./annotationRules.js"
+import { resolvePosition, validateTagFields, validateTagTree } from "./annotationRules.js"
 
 // La base de chaque requête est `req.db`, posée par le middleware selectDatabase de databases.js
 // d'après l'en-tête X-MWI-Database : la connexion de la base que la requête nomme, partagée par
@@ -1090,12 +1090,35 @@ const DataQueries = {
         })
     }),
 
+    /**
+     * API Route: POST /api/tagContent
+     * Enregistre un contenu tagué, l'extrait `text` d'une expression marqué par un tag, dans une
+     * transaction (withTransaction), et répond après sa validation. Avant toute connexion : les
+     * paramètres sont présents, le texte est une chaîne non vide, les bornes sont numériques, ni
+     * négatives ni inversées (start égal à end est admis). Puis une seule lecture, sur la connexion
+     * de la transaction, qui attend son tour dans la file du fichier, et jamais sur la connexion
+     * partagée, rend le land du tag, celui de l'expression et son texte lisible : le tag et
+     * l'expression doivent exister et appartenir au même land. La position enregistrée est celle que
+     * rend resolvePosition (annotationRules.js), en points de code : l'intervalle reçu s'il redonne
+     * le texte dans le texte lisible enregistré, sinon l'occurrence unique du texte, sinon -1 et -1.
+     * @param {object} req - L'objet requête Express. `req.body` : `{tagId, expressionId, text, start,
+     * end}`, où start et end bornent l'extrait dans le texte lisible, en unités UTF-16, à titre
+     * indicatif.
+     * @param {object} res - L'objet réponse Express. Retourne 201 et `{id, message}`. 400 pour un
+     * paramètre absent ou mal formé, un texte vide, des bornes négatives ou inversées, ou un tag et
+     * une expression de deux lands ; 404 si le tag ou l'expression n'existe pas ; 503 si un autre
+     * processus tient la base au-delà de DB_BUSY_TIMEOUT_MS, 500 sinon.
+     */
     setTaggedContent: (req, res) => dbCheck(res, () => {
-        const db = req.db
         const { tagId, expressionId, text, start, end } = req.body;
         if (tagId === undefined || expressionId === undefined || text === undefined || start === undefined || end === undefined) {
             console.error("Missing parameters for setTaggedContent:", req.body);
             res.status(400).json({ error: "Missing required parameters: tagId, expressionId, text, start, end" });
+            return;
+        }
+        if (typeof text !== 'string' || text === '') {
+            console.error("Invalid text for setTaggedContent:", req.body);
+            res.status(400).json({ error: "Invalid parameter: text must be a non-empty string" });
             return;
         }
         const pTagId = parseInt(tagId);
@@ -1108,24 +1131,61 @@ const DataQueries = {
             res.status(400).json({ error: "Invalid parameters: tagId, expressionId, start, end must be numeric" });
             return;
         }
+        // Des bornes inversées s'enregistraient telles quelles (CLI-033)
+        if (pStart < 0 || pEnd < 0 || pStart > pEnd) {
+            console.error("Invalid bounds for setTaggedContent:", req.body);
+            res.status(400).json({ error: "Invalid parameters: start and end must not be negative, and start must not exceed end" });
+            return;
+        }
 
-        const sql = 'INSERT INTO taggedContent (tag_id, expression_id, `text`,  from_char, to_char) VALUES (?, ?, ?, ?, ?)'
-        db.run(sql, [pTagId, pExpressionId, text, pStart, pEnd], function(err) { 
-            if (err) {
-                console.error("Error in setTaggedContent query:", err.message);
-                sendDbError(res, err, "Database error in setTaggedContent");
-            } else {
-                res.status(201).json({ id: this.lastID, message: "Tagged content created successfully" });
+        withTransaction(req, async ({ run, get }) => {
+            // Des sous-requêtes : une ligne même quand le tag ou l'expression manque, pour dire lequel
+            const found = await get(`SELECT
+                (SELECT land_id FROM tag WHERE id = ?) AS tagLand,
+                (SELECT land_id FROM expression WHERE id = ?) AS expressionLand,
+                (SELECT readable FROM expression WHERE id = ?) AS readable`, [pTagId, pExpressionId, pExpressionId]);
+            if (found.tagLand === null) {
+                console.warn(`No tag found with id ${pTagId} for setTaggedContent.`);
+                return { status: 404, body: { error: `Tag with id ${pTagId} not found.` } };
             }
-        })
+            if (found.expressionLand === null) {
+                console.warn(`No expression found with id ${pExpressionId} for setTaggedContent.`);
+                return { status: 404, body: { error: `Expression with id ${pExpressionId} not found.` } };
+            }
+            if (found.tagLand !== found.expressionLand) {
+                console.error(`Tag ${pTagId} and expression ${pExpressionId} belong to different lands`);
+                return { status: 400, body: { error: `Tag with id ${pTagId} and expression with id ${pExpressionId} belong to different lands.` } };
+            }
+
+            const position = resolvePosition(found.readable, text, pStart, pEnd);
+            const sql = 'INSERT INTO taggedContent (tag_id, expression_id, `text`,  from_char, to_char) VALUES (?, ?, ?, ?, ?)'
+            const { lastID } = await run(sql, [pTagId, pExpressionId, text, position.start, position.end]);
+            return { status: 201, body: { id: lastID, message: "Tagged content created successfully" } };
+        }).then(
+            // La connexion de la transaction est fermée : la réponse part après la dernière instruction
+            ({ status, body }) => res.status(status).json(body),
+            err => sendDbError(res, err, "Database error in setTaggedContent")
+        );
     }),
 
+    /**
+     * API Route: POST /api/updateTagContent
+     * Change le tag d'un contenu tagué, et rien d'autre, dans une transaction (withTransaction), et
+     * répond après sa validation. Le texte de l'extrait reste la copie de son intervalle dans le
+     * texte lisible : corriger un extrait, c'est le supprimer et le reposer, et un `text` reçu n'est
+     * pas lu. Une seule lecture, sur la connexion de la transaction, et jamais sur la connexion
+     * partagée, rend le land de l'expression du contenu tagué et celui du nouveau tag : tous deux
+     * doivent exister, et être le même.
+     * @param {object} req - L'objet requête Express. `req.body` : `{contentId, tagId}`.
+     * @param {object} res - L'objet réponse Express. Retourne `true`. 400 pour un paramètre absent ou
+     * non numérique, ou un tag d'un autre land ; 404 si le contenu tagué ou le tag n'existe pas ;
+     * 503 si un autre processus tient la base au-delà de DB_BUSY_TIMEOUT_MS, 500 sinon.
+     */
     updateTagContent: (req, res) => dbCheck(res, () => {
-        const db = req.db
-        const { contentId, tagId, text } = req.body;
-        if (contentId === undefined || tagId === undefined || text === undefined) {
+        const { contentId, tagId } = req.body;
+        if (contentId === undefined || tagId === undefined) {
             console.error("Missing parameters for updateTagContent:", req.body);
-            res.status(400).json({ error: "Missing required parameters: contentId, tagId, text" });
+            res.status(400).json({ error: "Missing required parameters: contentId, tagId" });
             return;
         }
         const pContentId = parseInt(contentId);
@@ -1137,19 +1197,32 @@ const DataQueries = {
             return;
         }
 
-        const sql = `UPDATE taggedContent SET tag_id = ?, text = ? WHERE id = ?`
-        db.run(sql, [pTagId, text, pContentId], function(err) {
-            if (err) {
-                console.error("Error in updateTagContent query:", err.message);
-                sendDbError(res, err, "Database error in updateTagContent");
-            } else if (this.changes === 0) {
+        withTransaction(req, async ({ run, get }) => {
+            // Des sous-requêtes : une ligne même quand le contenu tagué ou le tag manque
+            const found = await get(`SELECT
+                (SELECT expression.land_id FROM taggedContent JOIN expression ON expression.id = taggedContent.expression_id WHERE taggedContent.id = ?) AS contentLand,
+                (SELECT land_id FROM tag WHERE id = ?) AS tagLand`, [pContentId, pTagId]);
+            if (found.contentLand === null) {
                 console.warn(`No taggedContent found with id ${pContentId} to update.`);
-                res.status(404).json({ error: `TaggedContent with id ${pContentId} not found.` });
+                return { status: 404, body: { error: `TaggedContent with id ${pContentId} not found.` } };
             }
-            else {
-                res.json(true);
+            if (found.tagLand === null) {
+                console.warn(`No tag found with id ${pTagId} for updateTagContent.`);
+                return { status: 404, body: { error: `Tag with id ${pTagId} not found.` } };
             }
-        })
+            if (found.tagLand !== found.contentLand) {
+                console.error(`Tag ${pTagId} and taggedContent ${pContentId} belong to different lands`);
+                return { status: 400, body: { error: `Tag with id ${pTagId} and tagged content with id ${pContentId} belong to different lands.` } };
+            }
+
+            const sql = `UPDATE taggedContent SET tag_id = ? WHERE id = ?`
+            await run(sql, [pTagId, pContentId]);
+            return { status: 200, body: true };
+        }).then(
+            // La connexion de la transaction est fermée : la réponse part après la dernière instruction
+            ({ status, body }) => res.status(status).json(body),
+            err => sendDbError(res, err, "Database error in updateTagContent")
+        );
     }),
 
     deleteMedia: (req, res) => dbCheck(res, () => {

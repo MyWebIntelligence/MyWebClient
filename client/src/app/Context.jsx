@@ -764,17 +764,16 @@ export class ConfigContext extends Component {
     }
 
     /**
-     * Met à jour un tag existant sur un segment de texte.
+     * Change le tag d'un segment de texte déjà taggé. Seul le tag part : le texte est la copie de
+     * l'intervalle tagué et ne se modifie pas ; le corriger, c'est supprimer l'extrait et le reposer.
      * @param {number} contentId - L'ID du contenu taggé à mettre à jour.
      * @param {number} tagId - Le nouvel ID de tag (si changé).
-     * @param {string} text - Le nouveau texte (si modifié).
      * @param {boolean} [reloadAll=false] - Si vrai, recharge tout le contenu taggé du "land".
      */
-    updateTagContent = (contentId, tagId, text, reloadAll = false) => {
+    updateTagContent = (contentId, tagId, reloadAll = false) => {
         return http.post('/api/updateTagContent', {
             contentId: contentId,
             tagId: tagId,
-            text: text,
         }).then(res => {
             console.log(`Updated tag content #${contentId}`)
 

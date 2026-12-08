@@ -16,6 +16,8 @@
 //   lu d'un tag plus profond ni sous lui.
 // Dans un arbre, l'erreur désigne aussi le nœud par son chemin d'index, comme l'interface
 // (tagTreeOps.js) : [0, 2] est le troisième enfant du premier tag, le chemin vide l'arbre lui-même.
+// Le module rend aussi la position qu'enregistre POST /api/tagContent pour un contenu tagué
+// (resolvePosition).
 
 // Couleur d'un tag : celle qu'écrivent le moteur ('#FF0022') et le sélecteur de l'interface
 // ('#007bff'). Sans drapeau m, $ ne s'arrête pas avant un saut de ligne final.
@@ -126,4 +128,45 @@ export const validateTagTree = (tags, stored = new Map()) => {
     }
     // Un nœud porte jusqu'à quatre erreurs : celles du dernier nœud lu s'arrêtent à la vingtième
     return errors.slice(0, MAX_TREE_ERRORS)
+}
+
+// Nombre de points de code d'une chaîne : un caractère hors du plan de base, un emoji par exemple,
+// compte pour un, et non pour les deux unités UTF-16 de sa longueur
+const codePoints = value => [...value].length
+
+/**
+ * Position d'un extrait dans le texte lisible de son expression, telle qu'elle s'enregistre
+ * (taggedcontent.from_char et to_char) : en points de code, l'unité du moteur et de SQLite, fin
+ * exclue. Seule une position exacte s'enregistre (E2) : l'intervalle reçu s'il redonne le texte,
+ * sinon l'occurrence unique du texte, sinon le marqueur -1 et -1, position inconnue.
+ * L'intervalle reçu est indicatif et se lit en unités UTF-16, les indices de chaîne JavaScript que
+ * l'interface envoie : il est gardé si ses bornes sont des entiers, 0 <= start <= end <=
+ * readable.length, et si readable.slice(start, end) est le texte. Sinon le texte se cherche dans le
+ * texte lisible ; une seconde occurrence, chevauchante comprise, le rend non unique. Un texte
+ * lisible absent ou qui n'est pas une chaîne, un texte vide ou qui n'est pas une chaîne rendent le
+ * marqueur.
+ * @param {*} readable - Le texte lisible enregistré de l'expression.
+ * @param {*} text - Le texte de l'extrait.
+ * @param {*} start - Le début indicatif de l'extrait, en unités UTF-16.
+ * @param {*} end - La fin indicative de l'extrait, exclue, en unités UTF-16.
+ * @returns {{start: number, end: number}} Les bornes en points de code ; -1 et -1 si la position
+ * est inconnue.
+ */
+export const resolvePosition = (readable, text, start, end) => {
+    const unknown = { start: -1, end: -1 }
+    if (typeof readable !== 'string' || typeof text !== 'string' || text === '') {
+        return unknown
+    }
+    let found
+    if (Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start <= end
+        && end <= readable.length && readable.slice(start, end) === text) {
+        found = start
+    } else {
+        found = readable.indexOf(text)
+        if (found === -1 || readable.indexOf(text, found + 1) !== -1) {
+            return unknown
+        }
+    }
+    const from = codePoints(readable.slice(0, found))
+    return { start: from, end: from + codePoints(text) }
 }

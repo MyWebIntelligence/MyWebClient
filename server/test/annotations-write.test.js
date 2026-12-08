@@ -59,26 +59,63 @@ test("POST /api/tagContent answers 201 for a user token", async () => {
     assert.deepEqual(await ids("taggedcontent"), [1, 2, 3, 4])
 })
 
-test("POST /api/tagContent accepts inverted bounds (defect CLI-033)", async () => {
-    const res = await post("/api/tagContent", { tagId: 4, expressionId: 2, text: "Another page", start: 12, end: 0 })
-
-    await assertAnswer(res, 201, { id: 4, message: "Tagged content created successfully" })
-    assert.deepEqual(await contentRows(), [
-        ...seedContents,
-        { id: 4, tag_id: 4, expression_id: 2, text: "Another page", from_char: 12, to_char: 0 }
-    ])
+test("POST /api/tagContent answers 400 for inverted or negative bounds", async () => {
+    // Inverted bounds were stored as received (defect CLI-033). Equal bounds are allowed.
+    const invalid = { error: "Invalid parameters: start and end must not be negative, and start must not exceed end" }
+    for (const [start, end] of [[12, 0], [-1, 12], [0, -1], [-12, -1]]) {
+        const res = await post("/api/tagContent", { tagId: 4, expressionId: 2, text: "Another page", start, end })
+        await assertAnswer(res, 400, invalid)
+    }
+    assert.deepEqual(await contentRows(), seedContents)
 })
 
-test("POST /api/tagContent answers 500 with a request id and no SQLite message", async (t) => {
-    t.mock.method(console, "error", () => {})
-    // An unknown tag: SQLite refuses the row on its foreign key (defect CLI-027 fixed).
-    const res = await post("/api/tagContent", { tagId: 99, expressionId: 2, text: "Another page", start: 0, end: 12 })
-
-    assert.equal(res.status, 500)
-    const { request_id: requestId, ...body } = await res.json()
-    assert.deepEqual(body, { error: "Database error in setTaggedContent" })
-    assert.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+test("POST /api/tagContent answers 404 for an unknown tag or expression", async () => {
+    // An unknown tag reached the INSERT, which SQLite refused on its foreign key (500): the server
+    // reads the tag and the expression first, and says which one is missing.
+    const unknownTag = await post("/api/tagContent", { tagId: 99, expressionId: 2, text: "Another page", start: 0, end: 12 })
+    await assertAnswer(unknownTag, 404, { error: "Tag with id 99 not found." })
+    const unknownExpression = await post("/api/tagContent", { tagId: 4, expressionId: 99, text: "Another page", start: 0, end: 12 })
+    await assertAnswer(unknownExpression, 404, { error: "Expression with id 99 not found." })
     assert.deepEqual(await contentRows(), seedContents)
+})
+
+test("POST /api/tagContent answers 400 for an empty text", async () => {
+    // A text that is not a string is refused alike.
+    for (const text of ["", null, 42, ["Another page"]]) {
+        const res = await post("/api/tagContent", { tagId: 4, expressionId: 2, text, start: 0, end: 0 })
+        await assertAnswer(res, 400, { error: "Invalid parameter: text must be a non-empty string" })
+    }
+    assert.deepEqual(await contentRows(), seedContents)
+})
+
+test("POST /api/tagContent answers 400 when tag and expression belong to different lands", async () => {
+    // Tag 4 belongs to land 1, expression 6 to land 2.
+    const res = await post("/api/tagContent", { tagId: 4, expressionId: 6, text: "Foxtrot", start: 0, end: 7 })
+
+    await assertAnswer(res, 400, { error: "Tag with id 4 and expression with id 6 belong to different lands." })
+    assert.deepEqual(await contentRows(), seedContents)
+})
+
+test("POST /api/tagContent stores the unknown marker for a repeated text sent with 0 and 0", async () => {
+    // The interface sends 0 and 0 when it cannot place the selection. "excerpt" is twice in the
+    // readable text of expression 1: no position is exact, and -1 and -1 are stored.
+    const repeated = await post("/api/tagContent", { tagId: 2, expressionId: 1, text: "excerpt", start: 0, end: 0 })
+    await assertAnswer(repeated, 201, { id: 4, message: "Tagged content created successfully" })
+    // A readable text with an emoji, one code point and two UTF-16 units, before the excerpts: the
+    // repeated text sent with the UTF-16 bounds of its second occurrence, and a text that occurs
+    // once sent with 0 and 0, are stored in code points.
+    await db.run("UPDATE expression SET readable = ? WHERE id = 3", ["\u{1F642} A smile, then the excerpt, and the excerpt again."])
+    const placed = await post("/api/tagContent", { tagId: 3, expressionId: 3, text: "excerpt", start: 38, end: 45 })
+    await assertAnswer(placed, 201, { id: 5, message: "Tagged content created successfully" })
+    const unique = await post("/api/tagContent", { tagId: 3, expressionId: 3, text: "smile", start: 0, end: 0 })
+    await assertAnswer(unique, 201, { id: 6, message: "Tagged content created successfully" })
+
+    assert.deepEqual(await contentRows(), [
+        ...seedContents,
+        { id: 4, tag_id: 2, expression_id: 1, text: "excerpt", from_char: -1, to_char: -1 },
+        { id: 5, tag_id: 3, expression_id: 3, text: "excerpt", from_char: 37, to_char: 44 },
+        { id: 6, tag_id: 3, expression_id: 3, text: "smile", from_char: 4, to_char: 9 }
+    ])
 })
 
 test("POST /api/tagContent answers 400 without end", async () => {
@@ -88,15 +125,33 @@ test("POST /api/tagContent answers 400 without end", async () => {
     assert.deepEqual(await contentRows(), seedContents)
 })
 
-test("POST /api/updateTagContent changes the tag and the text and leaves the bounds (defect CLI-034)", async () => {
-    // The new text is the slice [0, 30) of the readable text; the row keeps the bounds [4, 17).
+test("POST /api/updateTagContent changes the tag only", async () => {
+    // A text sent with the tag is not read: the row keeps its text, the slice [4, 17) of the
+    // readable text, which an update made a free field (defect CLI-034).
     const res = await post("/api/updateTagContent", { contentId: 1, tagId: 3, text: "The first excerpt comes before" })
 
     await assertAnswer(res, 200, true)
     assert.deepEqual(await contentRows(), [
-        { id: 1, tag_id: 3, expression_id: 1, text: "The first excerpt comes before", from_char: 4, to_char: 17 },
+        { id: 1, tag_id: 3, expression_id: 1, text: "first excerpt", from_char: 4, to_char: 17 },
         ...seedContents.slice(1)
     ])
+    // No text is required.
+    await assertAnswer(await post("/api/updateTagContent", { contentId: 2, tagId: 2 }), 200, true)
+    assert.deepEqual(await contentRows(), [
+        { id: 1, tag_id: 3, expression_id: 1, text: "first excerpt", from_char: 4, to_char: 17 },
+        { id: 2, tag_id: 2, expression_id: 1, text: "second excerpt", from_char: 35, to_char: 49 },
+        seedContents[2]
+    ])
+})
+
+test("POST /api/updateTagContent answers 400 when the new tag belongs to another land", async () => {
+    // Land 2 has no tag in the seed: tag 5 is added to it. Tagged content 1 is on expression 1, in
+    // land 1. The text goes with the tag, as the interface sends it today.
+    await db.run("INSERT INTO tag (id, land_id, parent_id, name, sorting, color) VALUES (5, 2, NULL, 'Places', 0, '#123456')")
+    const res = await post("/api/updateTagContent", { contentId: 1, tagId: 5, text: "first excerpt" })
+
+    await assertAnswer(res, 400, { error: "Tag with id 5 and tagged content with id 1 belong to different lands." })
+    assert.deepEqual(await contentRows(), seedContents)
 })
 
 test("POST /api/updateTagContent answers 404 for an unknown tagged content", async () => {

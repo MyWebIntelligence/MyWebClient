@@ -1,7 +1,7 @@
 // Fichier: client/src/components/TagExplorer/TaggedContent.jsx
 // Description: Composant React pour afficher et gérer le contenu qui a été tagué.
 // Peut afficher le contenu taggué pour une expression spécifique ou pour un "land" entier.
-// Permet de filtrer par tag, d'éditer le texte ou le tag d'un contenu taggué,
+// Permet de filtrer par tag, de changer le tag d'un contenu taggué (son texte ne se modifie pas),
 // et de supprimer des instances de taggage.
 
 import React, {useCallback, useContext, useEffect, useRef, useState} from 'react'
@@ -11,8 +11,8 @@ import {Button, Col, Row, Modal, Form, InputGroup} from "react-bootstrap"
 /**
  * Composant TaggedContent.
  * Affiche une liste de segments de texte qui ont été tagués.
- * Permet de filtrer ces segments par tag, de les éditer (texte et tag associé)
- * ou de les supprimer.
+ * Permet de filtrer ces segments par tag, d'en changer le tag (le texte, copie de l'intervalle
+ * tagué, se lit sans se modifier) ou de les supprimer.
  * @param {object} props - Les propriétés du composant.
  * @param {Array} props.tags - La liste des contenus tagués à afficher.
  * @param {boolean} [props.forLand=false] - Indique si le contenu affiché est pour un "land" entier (true) ou une expression spécifique (false).
@@ -20,7 +20,6 @@ import {Button, Col, Row, Modal, Form, InputGroup} from "react-bootstrap"
 function TaggedContent({tags, forLand = false}) {
     const context = useContext(Context)
     const tagRef = useRef() // Référence pour le select de tag dans la modale d'édition
-    const contentRef = useRef() // Référence pour le textarea de contenu dans la modale d'édition
     const [showModal, setShowModal] = useState(false) // État pour afficher/cacher la modale d'édition
     const [currentTag, setCurrentTag] = useState({tagId: null, contentId: null, content: null}) // Contenu taggué en cours d'édition
 
@@ -157,7 +156,8 @@ function TaggedContent({tags, forLand = false}) {
                 </Modal.Header>
 
                 <Modal.Body>
-                    <Form.Control as="textarea" ref={contentRef} rows="10" className="mb-3"
+                    {/* Le texte est la copie de l'intervalle tagué : seul le tag se modifie */}
+                    <Form.Control as="textarea" readOnly rows="10" className="mb-3"
                                   defaultValue={currentTag.content}/>
                     <Form.Control as="select" ref={tagRef} defaultValue={currentTag.tagId}>
                         {context.flatTags(context.tags, 0).map((tag, i) => <option
@@ -170,7 +170,7 @@ function TaggedContent({tags, forLand = false}) {
                     <Button variant="secondary" onClick={handleClose}>Close</Button>
                     <Button variant="primary"
                             onClick={_ => {
-                                context.updateTagContent(currentTag.contentId, parseInt(tagRef.current.value), contentRef.current.value, forLand)
+                                context.updateTagContent(currentTag.contentId, parseInt(tagRef.current.value), forLand)
                                 setShowModal(false)
                             }}>Save
                         changes</Button>
