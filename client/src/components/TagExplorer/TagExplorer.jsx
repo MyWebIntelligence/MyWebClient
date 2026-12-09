@@ -74,11 +74,20 @@ function TagExplorer() {
                         // La question dit, d'après le décompte du serveur, combien de sous-tags et
                         // de contenus tagués partent avec le tag ; le décompte et la suppression
                         // n'envoient que son identifiant et le nom de la question, jamais l'arbre.
-                        // Un tag sans identifiant recharge l'arbre.
+                        // Un tag sans identifiant recharge l'arbre. Si l'onglet désigne une autre
+                        // base au retour du décompte, le geste est abandonné et journalisé, sans
+                        // question ni suppression : la suppression partirait vers cette base.
+                        const database = context.shownDatabase()
                         removeTag(
                             tag,
                             name => context.deleteTag(tag.id, {name: name, dryRun: true}),
-                            message => window.confirm(message),
+                            message => {
+                                if (context.shownDatabase() !== database) {
+                                    console.error(`Abandoned deleting tag #${tag.id}: the database in view changed before its count answered`)
+                                    return false
+                                }
+                                return window.confirm(message)
+                            },
                             name => context.deleteTag(tag.id, {name: name}),
                             () => context.getTags(context.currentLand.id)
                         ).catch(error => console.error(`Failed to delete tag #${tag.id}`, error))

@@ -1,7 +1,8 @@
 // Fichier: client/src/components/TagExplorer/TaggedContent.test.jsx
 // Description: Tests de la liste des contenus tagués rendue sous un contexte simulé : la modale
 // d'édition d'un extrait montre son texte sans le laisser modifier, et l'enregistrement n'envoie
-// que le nouveau tag (décision E3 de la carte CL1d : le texte reste la copie de l'intervalle).
+// que le nouveau tag (décision E3 de la carte CL1d : le texte reste la copie de l'intervalle) ;
+// la croix du panneau du land le ferme et remet le filtre de tag à zéro, comme Échap.
 
 import React from 'react'
 import {fireEvent} from '@testing-library/react'
@@ -43,4 +44,19 @@ test('edit modal saves the tag only', () => {
 
     // The tagged content, its new tag and the reload flag; no text
     expect(context().updateTagContent.mock.calls).toEqual([[9, 3, true]])
+})
+
+test('closing the land tagged content with the cross clears the tag filter', () => {
+    const {container, context} = render(true)
+    // A tag filter in place, set from the panel
+    fireEvent.change(container.querySelector('select'), {target: {value: '2'}})
+
+    fireEvent.click(container.querySelector('.fa-times').closest('button'))
+
+    // As Escape: the panel closes and the filter goes, so that a later reload of the land list
+    // does not apply a filter the reopened panel no longer shows
+    expect({
+        filter: context().setTagFilter.mock.calls,
+        landList: context().getAllTaggedContent.mock.calls,
+    }).toEqual({filter: [['2'], [null]], landList: [[{landId: 1, tagId: '2'}], [null]]})
 })

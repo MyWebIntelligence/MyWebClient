@@ -28,8 +28,9 @@ function ExpressionExplorer() {
      * Supprime toutes les expressions actuellement sélectionnées dans la liste.
      * Récupère les IDs des expressions sélectionnées, demande au serveur ce que leur suppression
      * emporterait, et l'écrit dans la confirmation ; un décompte en échec, ou illisible (null), est
-     * journalisé et annule le geste, comme un décompte reçu après que l'utilisateur a ouvert un autre
-     * land. Si l'utilisateur confirme, appelle la fonction de suppression du contexte.
+     * journalisé et annule le geste, comme un décompte reçu après que l'onglet a changé de base ou
+     * que l'utilisateur a ouvert un autre land. Si l'utilisateur confirme, appelle la fonction de
+     * suppression du contexte.
      * Une fois la suppression aboutie, succès ou échec, met à jour les données du "land" et la
      * liste des expressions, si ce land est toujours affiché ; un échec est journalisé.
      */
@@ -41,9 +42,16 @@ function ExpressionExplorer() {
                 ids.push(parseInt(cb.dataset.expressionid))
             })
             const landId = context.currentLand.id
+            const database = context.shownDatabase()
             // Une exception levée dans le rappel du décompte, celle d'un décompte null comprise, suit
             // le chemin d'un décompte en échec, le dernier catch
             context.countExpressionDeletion(ids).then(counts => {
+                // Ni confirmation ni suppression si l'onglet désigne une autre base entre-temps :
+                // la suppression partirait vers elle, même pour un land de même identifiant
+                if (context.shownDatabase() !== database) {
+                    console.error(`Abandoned deleting expressions ${ids}: the database in view changed before their count answered`)
+                    return
+                }
                 // Ni confirmation ni suppression si l'utilisateur a ouvert un autre land entre-temps
                 if (context.shownLandId() !== landId) {
                     console.error(`Abandoned deleting expressions ${ids}: the land in view changed before their count answered`)

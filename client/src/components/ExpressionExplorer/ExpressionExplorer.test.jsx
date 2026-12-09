@@ -7,16 +7,21 @@
 import React from 'react'
 import qs from 'qs'
 import {act, fireEvent, render} from '@testing-library/react'
-import http from '../../app/http'
+import http, {getDatabase} from '../../app/http'
 import {ConfigContext, Context} from '../../app/Context'
 import ExpressionExplorer from './ExpressionExplorer'
 import {flushPromises, refuse, renderWithContext, reply, route} from '../../testUtils'
 
-vi.mock('../../app/http', () => ({
-    default: {get: vi.fn(), post: vi.fn()},
-    setDatabase: vi.fn(),
-    setFailureHandler: vi.fn(),
-}))
+vi.mock('../../app/http', () => {
+    // The database designated last, which getDatabase reads back, as in http.js
+    let database = null
+    return {
+        default: {get: vi.fn(), post: vi.fn()},
+        setDatabase: vi.fn(name => { database = name || null }),
+        getDatabase: () => database,
+        setFailureHandler: vi.fn(),
+    }
+})
 
 const LAND = {id: 1, name: 'land one', description: 'synthetic', expressionCount: 120}
 const EXPRESSIONS = [
@@ -424,4 +429,70 @@ test('extracted text through the real context stays to be saved until saved', as
     expect(http.post).toHaveBeenLastCalledWith('/api/readable', {id: 7, content: 'extracted text'})
     expect(view()).toEqual({text: 'extracted text', saveDisabled: true})
     expect(console.error).not.toHaveBeenCalled()
+})
+
+test('abandons deleting expressions when the database changed during their count', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    // Each request to /api/deleteExpression, count or not, with the database designated as it left
+    const deletions = []
+    let answerCount
+    http.post.mockImplementation(route({
+        '/api/connect': body => reply({database: body.db}),
+        // The count waits for the test; the deletion is answered at once
+        '/api/deleteExpression': body => {
+            deletions.push({...body, database: getDatabase()})
+            return body.dryRun
+                ? new Promise(resolve => { answerCount = () => resolve({data: {deleted: 1, taggedContentDeleted: 2}}) })
+                : reply({deleted: 1, taggedContentDeleted: 2})
+        },
+    }))
+    // a.db and b.db answer alike: their first land has the same id
+    http.get.mockImplementation(route(SERVER))
+    let value
+    const {container} = render(
+        <ConfigContext>
+            <ExpressionExplorer/>
+            <Context.Consumer>{v => { value = v; return null }}</Context.Consumer>
+        </ConfigContext>
+    )
+    const connect = database => act(async () => {
+        value.setDb(database)
+        await flushPromises()
+    })
+    const drop = () => act(async () => {
+        selectRow(container, 8)
+        fireEvent.click(button(container, 'Drop selection'))
+        await flushPromises()
+    })
+    const answer = () => act(async () => {
+        answerCount()
+        await flushPromises()
+    })
+
+    await connect('a.db')
+    // The count of a.db waits; the user connects b.db, whose first land opens with the same id
+    await drop()
+    await connect('b.db')
+    expect(value.currentLand.id).toBe(1)
+    await answer()
+
+    // The gesture is abandoned: nothing is confirmed nor deleted, and one line in the log says so
+    expect({confirmed: window.confirm.mock.calls, deletions: deletions}).toEqual({
+        confirmed: [],
+        deletions: [{id: [8], dryRun: true, database: 'a.db'}],
+    })
+    expect(logged()).toEqual([
+        ['Abandoned deleting expressions 8: the database in view changed before their count answered', undefined],
+    ])
+
+    // The same gesture, b.db still designated when the count answers, deletes in b.db
+    deletions.length = 0
+    await drop()
+    await answer()
+
+    expect({confirmed: window.confirm.mock.calls.length, deletions: deletions}).toEqual({
+        confirmed: 1,
+        deletions: [{id: [8], dryRun: true, database: 'b.db'}, {id: [8], database: 'b.db'}],
+    })
 })

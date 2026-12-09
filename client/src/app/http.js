@@ -22,6 +22,13 @@ export const setDatabase = name => {
     database = name || null
 }
 
+/**
+ * La base que nomme l'en-tête X-MWI-Database des requêtes suivantes : celle du dernier appel de
+ * setDatabase.
+ * @returns {string|null} Son nom de fichier, ou null sans base désignée.
+ */
+export const getDatabase = () => database
+
 // The token is read on every request: a login or a logout applies without a reload.
 http.interceptors.request.use(config => {
     const token = localStorage.getItem('auth_token')

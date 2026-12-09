@@ -717,8 +717,36 @@ test('deleteTaggedContent reloads expression or land list', async () => {
     context().deleteTaggedContent(9, true)
     await flushPromises()
 
-    // The tag filter in place is not sent
+    // The contents of the land load again under the tag filter in place, as updateTagContent does
+    expect(gets()).toEqual(['/api/taggedContent?landId=1&tagId=4'])
+})
+
+test('deleteTaggedContent keeps the tag filter when it reloads the land list', async () => {
+    const context = await connect()
+    // The contents of the land: the server keeps those of the tag a filter names
+    const contents = [...TAGGED, {id: 10, tag_id: 1, expression_id: 7, text: 'other excerpt'}]
+    const kept = url => query(url).tagId === undefined ? contents : contents.filter(content => String(content.tag_id) === query(url).tagId)
+    http.get.mockImplementation(route({...engine(), '/api/taggedContent': (body, url) => reply(clone(kept(url)))}))
+    // The panel of the land, open under the filter of the selector, which gives the id as a string
+    context().setTagFilter('2')
+    context().getAllTaggedContent({landId: 1, tagId: '2'})
+    await flushPromises()
+    http.get.mockClear()
+    acceptPosts('/api/deleteTaggedContent')
+
+    await context().deleteTaggedContent(9, true)
+
+    // The panel shows again the contents of the filtered tag only
+    expect(gets()).toEqual(['/api/taggedContent?landId=1&tagId=2'])
+    expect(context().allTaggedContent).toEqual(TAGGED)
+
+    // Without a filter, every content of the land
+    context().setTagFilter(null)
+    http.get.mockClear()
+    await context().deleteTaggedContent(9, true)
+
     expect(gets()).toEqual(['/api/taggedContent?landId=1'])
+    expect(context().allTaggedContent).toEqual(contents)
 })
 
 test('tagContent posts then reloads content and expression', async () => {

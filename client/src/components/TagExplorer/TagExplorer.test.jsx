@@ -4,12 +4,26 @@
 // chiffrée par le serveur, couleur envoyée dans une copie du tag ; les autres changements de
 // l'arbre partent au contexte en entier ; les refus sont journalisés. jsdom n'a pas de canevas,
 // dont le sélecteur de couleur se passe. Le glisser-déposer se simule par ses événements ; le
-// geste réel reste à contrôler dans un navigateur.
+// geste réel reste à contrôler dans un navigateur. Le dernier test monte le vrai ConfigContext
+// autour de l'arbre, le client HTTP simulé.
 
 import React from 'react'
-import {act, createEvent, fireEvent, wait} from '@testing-library/react'
+import {act, createEvent, fireEvent, render as mount, wait} from '@testing-library/react'
+import http, {getDatabase} from '../../app/http'
+import {ConfigContext, Context} from '../../app/Context'
 import TagExplorer from './TagExplorer'
-import {flushPromises, renderWithContext} from '../../testUtils'
+import {flushPromises, renderWithContext, reply, route} from '../../testUtils'
+
+vi.mock('../../app/http', () => {
+    // The database designated last, which getDatabase reads back, as in http.js
+    let database = null
+    return {
+        default: {get: vi.fn(), post: vi.fn()},
+        setDatabase: vi.fn(name => { database = name || null }),
+        getDatabase: () => database,
+        setFailureHandler: vi.fn(),
+    }
+})
 
 const TAGS = [
     {id: 1, name: 'Actors', color: '#ff0000', expanded: true, children: [
@@ -39,6 +53,13 @@ beforeEach(() => {
 })
 afterEach(() => {
     window.confirm.mockRestore()
+    // Restored here, so that a failing test leaves the console of the next one alone
+    if (console.error.mockRestore) {
+        console.error.mockRestore()
+    }
+    if (console.log.mockRestore) {
+        console.log.mockRestore()
+    }
 })
 
 const clone = value => JSON.parse(JSON.stringify(value))
@@ -264,4 +285,78 @@ test('failed tag writes are logged', async () => {
         ['Failed to update tag #4', 404],
     ])
     console.error.mockRestore()
+})
+
+test('abandons deleting a tag when the database changed during its count', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    // Each request to /api/deleteTag, count or not, with the database designated when it left
+    const deletions = []
+    let answerCount
+    http.post.mockImplementation(route({
+        '/api/connect': body => reply({database: body.db}),
+        // The count waits for the test; the deletion is answered at once
+        '/api/deleteTag': body => {
+            deletions.push({...body, database: getDatabase()})
+            return body.dryRun
+                ? new Promise(resolve => { answerCount = () => resolve({data: COUNTS[body.id]}) })
+                : reply(COUNTS[body.id])
+        },
+    }))
+    // b.db is a copy of a.db: the same first land, the same tree, ids and names
+    http.get.mockImplementation(route({
+        '/api/lands': () => reply([{id: 1, name: 'land one'}]),
+        '/api/land': () => reply({id: 1, name: 'land one', description: 'synthetic', expressionCount: 0, minRelevance: null, maxRelevance: null, minDepth: null, maxDepth: null}),
+        '/api/expressions': () => reply([]),
+        '/api/tags': () => reply(clone(TAGS)),
+    }))
+    let value
+    const {container} = mount(
+        <ConfigContext>
+            <TagExplorer/>
+            <Context.Consumer>{v => { value = v; return null }}</Context.Consumer>
+        </ConfigContext>
+    )
+    const connect = database => act(async () => {
+        value.setDb(database)
+        await flushPromises()
+    })
+    // Removes Actors, the first row
+    const remove = () => act(async () => {
+        fireEvent.click(controls(container, 'fa-minus-circle')[0])
+        await flushPromises()
+    })
+    const answer = () => act(async () => {
+        answerCount()
+        await flushPromises()
+    })
+
+    await connect('a.db')
+    // The count of a.db waits; the user connects b.db, which shows the same tree
+    await remove()
+    await connect('b.db')
+    expect(controls(container, 'fa-minus-circle')).toHaveLength(3)
+    await answer()
+
+    // The gesture is abandoned: nothing is confirmed nor deleted, and one line in the log says so
+    expect({confirmed: window.confirm.mock.calls, deletions: deletions}).toEqual({
+        confirmed: [],
+        deletions: [{id: 1, name: 'Actors', dryRun: true, database: 'a.db'}],
+    })
+    expect(console.error.mock.calls).toEqual([
+        ['Abandoned deleting tag #1: the database in view changed before its count answered'],
+    ])
+
+    // The same gesture, b.db still designated when the count answers, deletes in b.db
+    deletions.length = 0
+    await remove()
+    await answer()
+
+    expect({confirmed: window.confirm.mock.calls.length, deletions: deletions}).toEqual({
+        confirmed: 1,
+        deletions: [
+            {id: 1, name: 'Actors', dryRun: true, database: 'b.db'},
+            {id: 1, name: 'Actors', database: 'b.db'},
+        ],
+    })
 })

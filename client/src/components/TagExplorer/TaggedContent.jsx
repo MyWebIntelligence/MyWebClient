@@ -97,8 +97,14 @@ function TaggedContent({tags, forLand = false}) {
                     </div>}
                 </Col>
                 <Col md="4" className="d-flex align-items-start justify-content-end">
+                    {/* Ferme le panneau et réinitialise le filtre de tag, comme Échap : un
+                        rechargement ultérieur de la liste du land n'applique plus un filtre que
+                        le panneau rouvert ne montre pas */}
                     <Button size="sm" className="rounded-pill mx-1"
-                            onClick={_ => context.getAllTaggedContent(null)}>
+                            onClick={_ => {
+                                context.getAllTaggedContent(null)
+                                context.setTagFilter(null)
+                            }}>
                         <i className="fas fa-times"/>
                     </Button>
                 </Col>

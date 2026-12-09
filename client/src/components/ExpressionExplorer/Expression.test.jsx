@@ -4,12 +4,26 @@
 // sauvegarde du texte lisible. jsdom fournit window.getSelection, mais sans mise en page : ni
 // rectangle ni position. Les tests du mode lecture posent une doublure qui donne le texte et son
 // premier rectangle, puis remettent celle de jsdom ; la sélection réelle reste à contrôler dans
-// un navigateur. Un test qui fige un défaut porte l'identifiant du constat.
+// un navigateur. Un test qui fige un défaut porte l'identifiant du constat. Le dernier test monte
+// le vrai ConfigContext autour de la fiche, le client HTTP simulé.
 
 import React from 'react'
-import {act, fireEvent} from '@testing-library/react'
+import {act, fireEvent, render as mount} from '@testing-library/react'
+import http, {getDatabase} from '../../app/http'
+import {ConfigContext, Context} from '../../app/Context'
 import Expression from './Expression'
-import {flushPromises, refuse, renderWithContext} from '../../testUtils'
+import {flushPromises, refuse, renderWithContext, reply, route} from '../../testUtils'
+
+vi.mock('../../app/http', () => {
+    // The database designated last, which getDatabase reads back, as in http.js
+    let database = null
+    return {
+        default: {get: vi.fn(), post: vi.fn()},
+        setDatabase: vi.fn(name => { database = name || null }),
+        getDatabase: () => database,
+        setFailureHandler: vi.fn(),
+    }
+})
 
 const EXPRESSION = {
     id: 7, landId: 1, domainId: 3, domainName: 'example.org', title: 'Seven', description: 'About seven',
@@ -67,6 +81,9 @@ afterEach(() => {
     // Restored here, so that a failing test leaves the console of the next one alone
     if (console.error.mockRestore) {
         console.error.mockRestore()
+    }
+    if (console.log.mockRestore) {
+        console.log.mockRestore()
     }
     window.getSelection = realGetSelection
 })
@@ -740,4 +757,85 @@ test('another expression opened replaces unsaved edit', () => {
     edit(container, 'edited eight')
     updateContext({currentExpression: {...EXPRESSION, id: 8, readable: 'Eight text'}, currentExpressionTS: 3})
     expect(textarea(container).value).toBe('edited eight')
+})
+
+test('abandons deleting the expression when the database changed during its count', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    // Each request to /api/deleteExpression, count or not, with the database designated as it left
+    const deletions = []
+    let answerCount
+    http.post.mockImplementation(route({
+        '/api/connect': body => reply({database: body.db}),
+        // The count waits for the test; the deletion is answered at once
+        '/api/deleteExpression': body => {
+            deletions.push({...body, database: getDatabase()})
+            return body.dryRun
+                ? new Promise(resolve => { answerCount = () => resolve({data: {deleted: 1, taggedContentDeleted: 2}}) })
+                : reply({deleted: 1, taggedContentDeleted: 2})
+        },
+    }))
+    // a.db and b.db answer alike: the same first land, the same expression 7, and no next one
+    http.get.mockImplementation(route({
+        '/api/lands': () => reply([{id: 1, name: 'land one'}]),
+        '/api/land': () => reply({id: 1, name: 'land one', description: 'synthetic', expressionCount: 1, minRelevance: 0, maxRelevance: 9, minDepth: 0, maxDepth: 4}),
+        '/api/expressions': () => reply([]),
+        '/api/tags': () => reply([]),
+        '/api/expression': () => reply({...EXPRESSION}),
+        '/api/taggedContent': () => reply([]),
+        '/api/next': () => reply(null),
+    }))
+    let value
+    const {container} = mount(
+        <ConfigContext>
+            <Context.Consumer>{v => {
+                value = v
+                return v.currentExpression ? <Expression/> : null
+            }}</Context.Consumer>
+        </ConfigContext>
+    )
+    // Connects the database, opens expression 7 of its first land and turns edit mode on
+    const open = async database => {
+        await act(async () => {
+            value.setDb(database)
+            await flushPromises()
+            value.getExpression(7)
+            await flushPromises()
+        })
+        fireEvent.click(button(container, 'Edit'))
+    }
+    const remove = () => act(async () => {
+        fireEvent.click(button(container, 'Delete'))
+        await flushPromises()
+    })
+    const answer = () => act(async () => {
+        answerCount()
+        await flushPromises()
+    })
+
+    await open('a.db')
+    // The count of a.db waits; the user connects b.db and opens its expression of the same id
+    await remove()
+    await open('b.db')
+    expect(value.currentExpression.id).toBe(7)
+    await answer()
+
+    // The gesture is abandoned: nothing is confirmed nor deleted, and one line in the log says so
+    expect({confirmed: window.confirm.mock.calls, deletions: deletions}).toEqual({
+        confirmed: [],
+        deletions: [{id: 7, dryRun: true, database: 'a.db'}],
+    })
+    expect(console.error.mock.calls).toEqual([
+        ['Abandoned deleting expression #7: the database in view changed before its count answered'],
+    ])
+
+    // The same gesture, b.db still designated when the count answers, deletes in b.db
+    deletions.length = 0
+    await remove()
+    await answer()
+
+    expect({confirmed: window.confirm.mock.calls.length, deletions: deletions}).toEqual({
+        confirmed: 1,
+        deletions: [{id: 7, dryRun: true, database: 'b.db'}, {id: 7, database: 'b.db'}],
+    })
 })

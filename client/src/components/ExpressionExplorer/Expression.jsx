@@ -98,18 +98,25 @@ function Expression(props) {
      * Gère la suppression de l'expression courante.
      * Demande d'abord au serveur ce que la suppression emporterait, et l'écrit dans la
      * confirmation ; un décompte en échec, ou illisible (null), est journalisé et annule le geste,
-     * comme un décompte reçu après que l'utilisateur a quitté cette expression. Si l'utilisateur
-     * confirme, navigue vers l'expression suivante et appelle la fonction de suppression du
-     * contexte. Une fois l'une et l'autre abouties, succès ou échec, recharge le "land" et sa liste
-     * s'il est toujours affiché, puis rouvre l'expression alors ouverte, que la réponse du land
-     * ferme ; un échec est journalisé.
+     * comme un décompte reçu après que l'onglet a changé de base ou que l'utilisateur a quitté
+     * cette expression. Si l'utilisateur confirme, navigue vers l'expression suivante et appelle la
+     * fonction de suppression du contexte. Une fois l'une et l'autre abouties, succès ou échec,
+     * recharge le "land" et sa liste s'il est toujours affiché, puis rouvre l'expression alors
+     * ouverte, que la réponse du land ferme ; un échec est journalisé.
      */
     const deleteExpression = useCallback(() => { // Enveloppé dans useCallback
         const expressionId = context.currentExpression.id
         const landId = context.currentLand.id
+        const database = context.shownDatabase()
         // Une exception levée dans le rappel du décompte, celle d'un décompte null comprise, suit le
         // chemin d'un décompte en échec, le dernier catch
         context.countExpressionDeletion(expressionId).then(counts => {
+            // Ni confirmation ni suppression si l'onglet désigne une autre base entre-temps : la
+            // suppression partirait vers elle, même pour une expression de même identifiant
+            if (context.shownDatabase() !== database) {
+                console.error(`Abandoned deleting expression #${expressionId}: the database in view changed before its count answered`)
+                return
+            }
             // Ni confirmation ni suppression si l'utilisateur a quitté cette expression entre-temps
             if (context.shownExpressionId() !== expressionId) {
                 console.error(`Abandoned deleting expression #${expressionId}: the expression in view changed before its count answered`)

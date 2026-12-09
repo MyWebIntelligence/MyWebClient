@@ -5,7 +5,7 @@
 // Toutes les opérations de récupération et de modification de données transitent par ce contexte.
 
 import React, {Component} from 'react'
-import http, {setDatabase, setFailureHandler} from './http'
+import http, {getDatabase, setDatabase, setFailureHandler} from './http'
 import qs from 'qs'
 import {createDelay} from "./Util"
 
@@ -690,12 +690,14 @@ export class ConfigContext extends Component {
      * Peut recharger soit tout le contenu taggé du "land", soit seulement celui de l'expression courante.
      * En POST, identifiant dans le corps.
      * @param {number} taggedContentId - L'ID du contenu taggé à supprimer.
-     * @param {boolean} [reloadAll=false] - Si vrai, recharge tout le contenu taggé du "land".
+     * @param {boolean} [reloadAll=false] - Si vrai, recharge tout le contenu taggé du "land", sous
+     * le filtre de tag en place, comme updateTagContent.
      */
     deleteTaggedContent = (taggedContentId, reloadAll = false) => {
         return http.post(`/api/deleteTaggedContent`, {id: taggedContentId}).then(_ => {
             if (reloadAll === true) {
-                return this.getAllTaggedContent({landId: this.state.currentLand.id})
+                const params = this.state.currentTagFilter !== null ? {tagId: this.state.currentTagFilter} : {}
+                return this.getAllTaggedContent({landId: this.state.currentLand.id, ...params})
             } else {
                 return this.getTaggedContent({expressionId: this.state.currentExpression.id})
             }
@@ -800,11 +802,13 @@ export class ConfigContext extends Component {
     // Vérifie si aucun champ input ou textarea n'a le focus.
     notFocused = _ => document.querySelectorAll('input:focus, textarea:focus').length === 0
 
-    // Le land et l'expression affichés à cet instant. Une vue les lit à la réponse d'une écriture
-    // qu'elle a demandée : la valeur du contexte qu'elle tient date de la demande, et la vue a pu
-    // être démontée depuis.
+    // Le land et l'expression affichés à cet instant, et la base que désignent alors les requêtes
+    // de l'onglet (http.js), celle vers laquelle partirait une suppression. Une vue les lit à la
+    // réponse d'une requête qu'elle a demandée, décompte ou écriture : la valeur du contexte
+    // qu'elle tient date de la demande, et la vue a pu être démontée depuis.
     shownLandId = _ => this.state.currentLand ? this.state.currentLand.id : null
     shownExpressionId = _ => this.state.currentExpression ? this.state.currentExpression.id : null
+    shownDatabase = _ => getDatabase()
 
     render() {
         const state = {
@@ -839,6 +843,7 @@ export class ConfigContext extends Component {
             notFocused: this.notFocused,
             shownLandId: this.shownLandId,
             shownExpressionId: this.shownExpressionId,
+            shownDatabase: this.shownDatabase,
             setTagFilter: this.setTagFilter,
         }
         return (
