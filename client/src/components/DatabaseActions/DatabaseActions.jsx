@@ -7,6 +7,10 @@ import React, { useState, useContext, useRef } from 'react'
 import { Context } from '../../app/Context'
 import http from '../../app/http'
 
+// Seuil d'envoi, en Mo : le défaut de MAX_UPLOAD_SIZE_MB du serveur, que l'interface ne lit pas ;
+// le contrôle de taille et son message le lisent tous deux
+const MAX_UPLOAD_MB = 1100
+
 /**
  * Nom du fichier téléchargé, lu dans l'en-tête Content-Disposition (RFC 6266) : le nom exact,
  * `filename*=UTF-8''…` encodé selon la RFC 5987, sinon le nom de repli `filename`, en ASCII, où
@@ -81,8 +85,10 @@ function DatabaseActions() {
             return
         }
 
-        if (file.size > 1100 * 1024 * 1024) {
-            alert(`Fichier trop volumineux : ${(file.size / (1024 * 1024 * 1024)).toFixed(2)} Go (max 1 Go)`)
+        // Un fichier du seuil exactement passe ; la taille d'un fichier refusé s'arrondit au Mo
+        // supérieur, pour ne jamais s'afficher égale au seuil
+        if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
+            alert(`Fichier trop volumineux : ${Math.ceil(file.size / (1024 * 1024))} Mo (max ${MAX_UPLOAD_MB} Mo)`)
             return
         }
 

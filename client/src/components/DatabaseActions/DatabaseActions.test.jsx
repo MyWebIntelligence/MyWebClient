@@ -2,7 +2,8 @@
 // Description: Tests de l'envoi et du téléchargement d'une base, rendus sous un contexte simulé,
 // le client HTTP simulé : nom du fichier téléchargé, lu dans l'en-tête Content-Disposition,
 // message d'erreur du serveur affiché quand l'envoi ou le téléchargement échoue, connexion à la
-// base envoyée par son nom, refus d'un fichier qui n'est pas en .db avant tout envoi.
+// base envoyée par son nom, refus d'un fichier qui n'est pas en .db ou qui dépasse le seuil de
+// taille avant tout envoi.
 
 import React from 'react'
 import {act, fireEvent, wait} from '@testing-library/react'
@@ -192,4 +193,27 @@ test('refuses a sqlite file before upload', async () => {
     expect(alerts()).toEqual(['Le fichier doit être une base SQLite (.db)'])
     // The file picker offers .db files only: such a file is chosen only through "all files"
     expect(container.querySelector('input[type="file"]').getAttribute('accept')).toBe('.db')
+})
+
+test('refuses a file over the size limit and names that limit', async () => {
+    vi.useFakeTimers()
+    const limit = 1100 * 1024 * 1024
+    http.post.mockImplementation(() => Promise.resolve({
+        data: {success: true, filename: 'limite.db', size: limit},
+    }))
+    // A .db file of the given size, without allocating it: the size is set on the File itself
+    const sized = (name, size) => Object.defineProperty(new File(['SQLite format 3'], name), 'size', {value: size})
+    const {container} = renderWithContext(<DatabaseActions/>, {isConnected: true})
+
+    // 1100 MB and one byte: refused before any upload, the message naming the limit in MB
+    await choose(container, sized('trop.db', limit + 1))
+    expect(http.post).not.toHaveBeenCalled()
+    expect(alerts()).toEqual(['Fichier trop volumineux : 1101 Mo (max 1100 Mo)'])
+
+    // 1100 MB exactly: sent
+    const atLimit = sized('limite.db', limit)
+    await choose(container, atLimit)
+    expect(http.post.mock.calls.map(([url]) => url)).toEqual(['/api/db/upload'])
+    expect(http.post.mock.calls[0][1].get('dbFile')).toBe(atLimit)
+    expect(alerts()).toEqual(['Fichier trop volumineux : 1101 Mo (max 1100 Mo)', 'Upload réussi : limite.db'])
 })
