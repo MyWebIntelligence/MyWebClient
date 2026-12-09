@@ -1,8 +1,17 @@
 // Fichier: server/src/annotationRules.js
-// Description: Règles pures des tags d'un land, appliquées avant toute écriture : à l'arbre que
-// reçoit POST /api/tags (validateTagTree) et aux champs que reçoit POST /api/updateTag
-// (validateTagFields). Le module n'importe rien, ni base ni module du serveur : c'est la table de
-// règles que l'API reprendra. Chaque erreur nomme la règle enfreinte :
+// Description: Règles pures des écritures d'annotation : ce que le serveur contrôle ou calcule
+// avant d'écrire. Le module n'importe rien, ni base ni module du serveur : c'est la table de règles
+// que l'API reprendra. Cinq exportations :
+// - validateTagFields : les deux règles de champ d'un tag, nom et couleur, que POST /api/updateTag
+//   applique aux champs qui changent, et validateTagTree à chaque nœud ;
+// - validateTagTree : les règles de l'arbre des tags d'un land que reçoit POST /api/tags, de
+//   structure et de champ ;
+// - resolvePosition : la position d'un extrait (contenu tagué) qu'enregistre POST /api/tagContent,
+//   exacte ou marquée inconnue (-1 et -1) ;
+// - engineTimestamp : readable_at sous la forme qu'écrit le moteur, pour POST /api/readable ;
+// - realignTaggedContent : les positions des contenus tagués d'une expression recalées sur son
+//   nouveau texte lisible, pour POST /api/readable, par resolvePosition.
+// Chaque erreur d'un tag nomme la règle enfreinte :
 // - tag : un nœud de l'arbre est un objet, ni null, ni liste, ni valeur simple ;
 // - name : le nom est une chaîne qui porte au moins un caractère autre qu'un blanc ;
 // - color : la couleur est une chaîne #RRGGBB, chiffres hexadécimaux en majuscules ou en
@@ -16,10 +25,6 @@
 //   lu d'un tag plus profond ni sous lui.
 // Dans un arbre, l'erreur désigne aussi le nœud par son chemin d'index, comme l'interface
 // (tagTreeOps.js) : [0, 2] est le troisième enfant du premier tag, le chemin vide l'arbre lui-même.
-// Le module rend aussi la position qu'enregistre POST /api/tagContent pour un contenu tagué
-// (resolvePosition), et ce qu'écrit POST /api/readable : readable_at sous la forme du moteur
-// (engineTimestamp) et les positions des contenus tagués de l'expression recalées sur son nouveau
-// texte lisible (realignTaggedContent).
 
 // Couleur d'un tag : celle qu'écrivent le moteur ('#FF0022') et le sélecteur de l'interface
 // ('#007bff'). Sans drapeau m, $ ne s'arrête pas avant un saut de ligne final.

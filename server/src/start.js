@@ -13,9 +13,10 @@
 // admin.db fermée en dernier, après les écritures d'un login ; sinon par SIGKILL, après avoir écrit
 // au journal le nombre de bases encore tenues par une requête. Ni une requête sans base, un envoi
 // par exemple, ni une instruction encore en file après la réponse de sa requête n'y comptent ;
-// deleteExpression, setTags, deleteTag et updateTag n'en laissent aucune : chacune répond après le
-// COMMIT ou le ROLLBACK de sa transaction, tenue sur une connexion qui lui est propre et fermée
-// avant la réponse. Un second signal l'arrête sur-le-champ.
+// les écritures en transaction (deleteExpression, setTags, deleteTag, updateTag, setTaggedContent,
+// updateTagContent, saveReadable) n'en laissent aucune : chacune répond après le COMMIT ou le
+// ROLLBACK de sa transaction, tenue sur une connexion qui lui est propre et fermée avant la
+// réponse. Un second signal l'arrête sur-le-champ.
 // Réserve : les écritures faites sur la connexion partagée d'une base (req.db :
 // deleteTaggedContent) attendent le verrou de la
 // base en tenant cette connexion quand un autre le tient : un autre programme, ou une transaction

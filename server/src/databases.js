@@ -61,8 +61,8 @@ export const positiveInteger = (name, value, fallback, max = Infinity) => {
 
 /**
  * Dossier des bases, lu à chaque appel : la variable DATA_ROOT, `/data` à défaut. Un chemin
- * relatif se résout depuis le dossier de lancement du serveur : l'envoi répond alors un chemin
- * absolu, que la connexion accepte.
+ * relatif se résout depuis le dossier de lancement du serveur. L'envoi ne répond que le nom du
+ * fichier rangé, sans chemin : la connexion l'accepte, que DATA_ROOT soit relatif ou absolu.
  * @returns {string} Le chemin absolu du dossier.
  */
 export const dataRoot = () => path.resolve(process.env.DATA_ROOT || DEFAULT_DATA_ROOT)

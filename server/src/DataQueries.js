@@ -13,7 +13,9 @@ import { engineTimestamp, realignTaggedContent, resolvePosition, validateTagFiel
 
 // La base de chaque requête est `req.db`, posée par le middleware selectDatabase de databases.js
 // d'après l'en-tête X-MWI-Database : la connexion de la base que la requête nomme, partagée par
-// les seules requêtes qui nomment la même base.
+// les seules requêtes qui nomment la même base. Les routes de lecture et deleteTaggedContent s'en
+// servent ; les autres écritures d'annotation, jamais : withTransaction (databases.js) leur ouvre
+// une connexion propre sur le même fichier (`req.dbPath`), une transaction à la fois par fichier.
 
 /**
  * Génère une chaîne de placeholders SQL (?) pour les requêtes préparées,
@@ -662,9 +664,10 @@ const DataQueries = {
      * @param {object} req - L'objet requête Express. `req.body.id` : un identifiant ou un tableau
      * non vide d'identifiants ; `req.body.dryRun` : true pour le seul décompte, sans rien écrire.
      * @param {object} res - L'objet réponse Express. Retourne `{deleted, taggedContentDeleted}`, le
-     * nombre d'expressions trouvées et celui de leurs contenus tagués. 400 pour une désignation ou
-     * un dryRun mal formés, 404 si aucune expression ne correspond, 409 sans les cascades, 503 si un
-     * autre processus tient la base au-delà de DB_BUSY_TIMEOUT_MS, 500 sinon.
+     * nombre d'expressions trouvées et celui de leurs contenus tagués. 400 pour une désignation
+     * absente ou mal formée, ou un dryRun qui n'est pas un booléen, 404 si aucune expression ne
+     * correspond, 409 sans les cascades, 503 si un autre processus tient la base au-delà de
+     * DB_BUSY_TIMEOUT_MS, 500 sinon, et si une ligne dépendante reste après le DELETE.
      */
     deleteExpression: (req, res) => dbCheck(res, () => {
         if (req.body.id === undefined) {
@@ -728,6 +731,21 @@ const DataQueries = {
         );
     }),
 
+    /**
+     * API Route: GET /api/tags
+     * Rend l'arbre des tags d'un land, lu sur la connexion partagée : les racines, puis sous chaque
+     * tag ses enfants, dans l'ordre de `sorting` puis des identifiants. Les tags du land qu'aucune
+     * racine n'atteint (parent absent, parent d'un autre land, cycle) viennent au premier niveau,
+     * après les racines, sans parent : l'arbre que l'interface renvoie à POST /api/tags les porte
+     * alors tous.
+     * @param {object} req - L'objet requête Express. `req.query.landId` : le land.
+     * @param {object} res - L'objet réponse Express. Retourne la liste des tags de premier niveau,
+     * chacun `{id, land_id, parent_id, name, sorting, color, path, children, expanded}`, où `path`
+     * joint les noms depuis la racine par ` / ` (le seul nom d'un tag remonté au premier niveau),
+     * `parent_id` est null au premier niveau et `expanded` vaut true. 400 pour un landId absent ou
+     * non numérique ; 503 si un autre processus tient la base au-delà de DB_BUSY_TIMEOUT_MS, 500
+     * sinon.
+     */
     getTags: (req, res) => dbCheck(res, () => {
         const db = req.db
         if (!req.query.landId) {
@@ -809,7 +827,8 @@ const DataQueries = {
      * la liste des tags de premier niveau, chacun `{id, name, color, children}`, `id` absent ou null
      * pour une création.
      * @param {object} res - L'objet réponse Express. Retourne `true` après la validation. 400 pour un
-     * corps mal formé, avec `errors`, les erreurs de validateTagTree, 20 au plus ; 409 si l'arbre
+     * paramètre absent ou un landId non numérique, et, avec `errors`, les erreurs de
+     * validateTagTree, 20 au plus, pour un arbre qui enfreint une règle ; 409 si l'arbre
      * ne porte pas exactement les tags du land, avec `missing`, les tags du land absents de
      * l'arbre, et `unknown`, les identifiants de l'arbre étrangers au land ; 503 si un autre
      * processus tient la base au-delà de DB_BUSY_TIMEOUT_MS, 500 sinon.
@@ -944,9 +963,10 @@ const DataQueries = {
      * seul décompte, sans rien écrire.
      * @param {object} res - L'objet réponse Express. Retourne `{deletedTags, deletedTaggedContent}`,
      * le nombre de tags du sous-arbre, le tag désigné compris, et celui de leurs contenus tagués.
-     * 400 pour un identifiant, un nom ou un dryRun absents ou mal formés, 404 si le tag n'existe
-     * pas, 409 sans les cascades ou si le tag porte un autre nom, 503 si un autre processus tient la
-     * base au-delà de DB_BUSY_TIMEOUT_MS, 500 sinon.
+     * 400 pour un identifiant ou un nom absents ou mal formés, ou un dryRun qui n'est pas un
+     * booléen, 404 si le tag n'existe pas, 409 sans les cascades ou si le tag porte un autre nom,
+     * 503 si un autre processus tient la base au-delà de DB_BUSY_TIMEOUT_MS, 500 sinon, et si une
+     * ligne du sous-arbre reste après le DELETE.
      */
     deleteTag: (req, res) => dbCheck(res, () => {
         if (req.body.id === undefined) {
